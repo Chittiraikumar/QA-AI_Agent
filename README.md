@@ -10,14 +10,14 @@ LLM calls go to **Ollama** running locally — no cloud API keys required.
    ```powershell
    copy .env.example .env
    ```
-   Required values: `POSTGRES_PASSWORD`, `MAINTENANCE_TOKEN` (random strings), `JIRA_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `CONFLUENCE_URL`, `CONFLUENCE_EMAIL`, `CONFLUENCE_API_TOKEN`, `OLLAMA_MODEL_DEFAULT`.
+   Required values: `POSTGRES_PASSWORD`, `MAINTENANCE_TOKEN` (random strings), `JIRA_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `CONFLUENCE_URL`, `CONFLUENCE_EMAIL`, `CONFLUENCE_API_TOKEN`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL_DEFAULT`.
    Application login for Playwright goes in `.env.us-qa` (`BASE_URL`, `LOGIN_USERNAME`, `LOGIN_PASSWORD`).
 
 2. **Start Ollama** and pull your chosen model:
    ```powershell
-   ollama pull llama3.2
+   ollama pull qwen2.5-coder
    ```
-   Set `OLLAMA_MODEL_DEFAULT=llama3.2` (or whichever model you pulled) in `.env`.
+   Set `OLLAMA_BASE_URL=http://host.docker.internal:11434` and `OLLAMA_MODEL_DEFAULT=qwen2.5-coder` (or whichever model you pulled) in `.env`. Both are required — there are no built-in defaults.
 
 3. **Start Docker Desktop**, then start the containers:
    ```powershell
