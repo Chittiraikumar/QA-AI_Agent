@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Multi-Agent Test Design Plan v4</title>
+<style>
+body{font-family:Segoe UI,Arial,sans-serif;margin:24px;color:#1b1f24;max-width:1600px}
+h2{border-bottom:2px solid #d0d7de;padding-bottom:4px;margin-top:38px}
+table{border-collapse:collapse;width:100%;margin:10px 0}th,td{border:1px solid #d0d7de;padding:6px 8px;vertical-align:top;font-size:13px}
+th{background:#f3f4f6;text-align:left}
+code,pre{background:#f3f4f6;border-radius:3px;font-size:12.5px}code{padding:1px 4px}pre{padding:10px;border:1px solid #d0d7de;overflow:auto}
+.sw{border:1px solid #666;margin:8px 0;font-size:12px}
+.row{display:grid;grid-template-columns:170px repeat(9,1fr);border-bottom:1px solid #bbb;min-height:50px}
+.row>div{padding:4px;border-left:1px solid #ddd}
+.row>.n{background:#eef2f7;font-weight:600;border-left:0}
+.hd>div{background:#24292f;color:#fff;font-weight:600;text-align:center;min-height:0}
+.b{border-radius:5px;padding:3px 4px;margin-bottom:3px;color:#111;border:1px solid rgba(0,0,0,.15)}
+.ui{background:#e6e6e6}.orc{background:#c9d4ff}.pl{background:#cfe8ff}.ja{background:#d8f5d0}.td{background:#fff3b0}.va{background:#ffd9c2}.rv{background:#f5cdf0}.cf{background:#d9d9ff}.ex{background:#c8f5f5}
+.sub{background:#fff;border-style:dashed}.mcp{background:#ffe9a8}.db{background:#c8f0e6}.hum{background:#ffb3b3;font-weight:600}.n8{background:#ffd6e8}.llm{background:#eadcff}.code{background:#e8f7e8}
+.lg span{display:inline-block;padding:2px 8px;margin:2px 4px 2px 0;border-radius:4px;font-size:12px;border:1px solid #aaa}
+.box{background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:10px;margin:10px 0}
+.warn{background:#fff3cd;border:1px solid #e0c060;border-radius:6px;padding:10px;margin:10px 0}
+</style></head><body>
+<h1>Multi-Agent Test Design System, Plan v4</h1>
+<div class="box">v4 applies your answers and the "best practice" choices you delegated. Every default I chose is marked <b>[default]</b> so you can change it. Open items are in section 15.</div>
+
+<h2>1. Decisions log</h2>
+<table>
+<tr><th>Topic</th><th>Decision</th></tr>
+<tr><td>UI</td><td>React + TypeScript (Vite) served by nginx; Python FastAPI backend; live updates with SSE.</td></tr>
+<tr><td>LLM</td><td>Kiro CLI with SSO login (no API key). Cheaper model for simple steps when the CLI offers one. See section 2.</td></tr>
+<tr><td>Atlassian</td><td>All values from <code>.env</code> (see <code>.env.example</code>). Read-only. <code>mcp-atlassian</code> in its own container.</td></tr>
+<tr><td>Confluence access</td><td>Allow-list managed in the UI from the pages you download (section 6).</td></tr>
+<tr><td>Jira scope</td><td>Ticket, parent, parent's other children, parent's linked Confluence pages, linked tickets, all comments, attachments.</td></tr>
+<tr><td>Playwright</td><td>Application URL and credentials from <code>.env</code>. Credentials never written to files, prompts or logs.</td></tr>
+<tr><td>MCP page</td><td>Status only. If an MCP is not connected, a Restart button.</td></tr>
+<tr><td>Hold</td><td>If a human answer is missing, the cycle holds at that stage. Nothing downstream runs.</td></tr>
+<tr><td>Reopen</td><td>Always creates a new revision. Old revisions are kept.</td></tr>
+<tr><td>Delivery</td><td>Files saved to <code>OUTPUT_DIR</code> first. When saved, n8n posts a Teams message. E-mail later.</td></tr>
+<tr><td>Masking</td><td>Passwords, tokens, keys and Authorization headers are masked everywhere: before the LLM, before the cache, in logs, in outputs. Ticket IDs are not masked.</td></tr>
+<tr><td>Templates</td><td>Use cases now carry <b>Business role</b> and <b>Business value</b>. Scenarios and cases carry Business role.</td></tr>
+<tr><td>Orchestrator to tools</td><td>Python services called in-process behind one tool registry. Thin MCP wrappers for tools that should be visible on the MCP page or usable from Kiro IDE. <b>[default, as I recommended]</b></td></tr>
+<tr><td>Quality Judge (LLM)</td><td>On by default, batched.</td></tr>
+<tr><td>Prompt preview / dry run</td><td>Required.</td></tr>
+<tr><td>Token and credit tracking</td><td>Logged and shown on a separate Usage page. No cap now. Action later.</td></tr>
+<tr><td>Cache</td><td>Refresh by version check plus a Refresh button. Cleanup after 10 days from last fetch by n8n. <b>[default]</b></td></tr>
+</table>
+
+<h2>2. Kiro with SSO login</h2>
+<div class="warn">Your plan has no API key, so the supported way is the CLI's own login. The app will not read or copy Kiro's stored token.</div>
+<table>
+<tr><th>Mode</th><th>How</th><th>When</th></tr>
+<tr><td><b>container_login</b> (first choice)</td><td><code>kiro-cli login</code> runs inside the api container using device flow: a URL and one-time code are shown, you finish SSO in your browser. The login is kept on a Docker volume. The UI header shows "Kiro: logged in / login required" and the command to run.</td><td>Works if your organisation has not turned off device flow.</td></tr>
+<tr><td><b>host_bridge</b> (fallback)</td><td>A small local process on your Windows laptop (not in Docker) calls the Windows <code>kiro-cli</code>, which is already signed in with your browser SSO. The containers call it on <code>host.docker.internal</code>, bound to localhost only.</td><td>If device flow is disabled by your admin, or the Linux CLI cannot be installed in the image.</td></tr>
+</table>
+<p>Both modes sit behind <code>llm/kiro_provider.py</code>, so agents do not change. The Phase 0 spike decides the mode. It also checks: model list and the model flag, JSON reliability, latency per call, whether credits or tokens are reported per call, and how long the SSO session lasts. For the host bridge later on AWS/CI, a different credential route is needed, which I will raise when we get there.</p>
+
+<h2>3. Cost design: code does fixed work, LLM does judgment</h2>
+<table>
+<tr><th>Agent</th><th>LLM use</th><th>Notes</th></tr>
+<tr><td>Planner</td><td>full (1 call)</td><td>Also does gap analysis of the ticket digest, so the Jira Analyst needs no call.</td></tr>
+<tr><td>Jira Analyst</td><td><b>none</b></td><td>Code: fetch, crawl, clean, mask, build digest from fields.</td></tr>
+<tr><td>Confluence Reader</td><td><b>none</b></td><td>Code: allow-list, fetch, convert to text, images, version diff.</td></tr>
+<tr><td>App Explorer</td><td>light</td><td>Replays stored flows with code. LLM only to read a new screen snapshot.</td></tr>
+<tr><td>Test Designer</td><td>full, batched, incremental</td><td>Only new or changed requirements are generated.</td></tr>
+<tr><td>Test Validator</td><td>light</td><td>Code layers 1, 2 first; Quality Judge LLM in batches of about 10 on passing cases; retries only failed cases.</td></tr>
+<tr><td>Reviewer</td><td>full (1 call)</td><td>Compact input (IDs, titles, summaries), outputs only findings.</td></tr>
+<tr><td>Ask-agent chat</td><td>full per question</td><td>Only that stage's compact data. Estimate shown before sending.</td></tr>
+</table>
+<ul>
+<li><b>Context pack:</b> the Prompt Builder creates a pack per agent from stored data. Downstream agents get the previous agent's JSON, not raw sources. Markup, duplicate text and bot noise are removed, then a token budget per agent applies.</li>
+<li><b>Doc Renderer:</b> the LLM returns JSON that must match a schema. Code renders the <code>.md</code> files from templates, assigns IDs, writes front matter and builds the traceability matrix. The LLM never sees templates and never formats. Invalid JSON gets one repair call carrying only the error and the failing item.</li>
+<li><b>Result cache:</b> key = hash of prompt version + context pack + model. Same input costs nothing.</li>
+<li><b>Incremental reopen:</b> requirements have stable IDs, so only affected requirements regenerate.</li>
+<li><b>Minimal Kiro call setup:</b> no tools, no steering, no MCP loaded per call. Spike measures the saving.</li>
+<li><b>Prompt preview / dry run:</b> shows the exact prompt, what was masked, token estimate, the model chosen, and a Send/Cancel button.</li>
+<li><b>Usage page:</b> every LLM call is logged (agent, stage, model, input/output size, tokens or credits when the CLI reports them, otherwise an estimate, duration, cache hit or miss). Filters by cycle, agent, day. No cap yet.</li>
+</ul>
+
+<h2>4. Architecture</h2>
+<pre>
+ React UI -> FastAPI (REST + SSE) -> LangGraph orchestrator -> agents / sub-agents
+                                         |
+        Tool registry (policy + masking + audit + usage on every call)
+          Services (Jira, Confluence, Attachments, Memory, PromptBuilder, DocRenderer, Questions, AppKnowledge, Usage)
+          MCP wrappers (atlassian, playwright, memory, template)  |  MCP status monitor
+                                         |
+ LLM: KiroProvider (container_login | host_bridge)       Storage: PostgreSQL + files on volumes
+ n8n: after files are saved to OUTPUT_DIR -> Teams message; daily cache cleanup (10 days)
+</pre>
+
+<h2>5. Swim-lane, one cycle</h2>
+<div class="lg"><span class="hum">Human</span><span class="ui">UI / FastAPI</span><span class="orc">Orchestrator</span><span class="pl">Planner</span><span class="ja">Jira (code)</span><span class="cf">Confluence (code)</span><span class="ex">App Explorer</span><span class="td">Designer</span><span class="va">Validator</span><span class="rv">Reviewer</span><span class="sub">Sub-agent</span><span class="code">Code step, no LLM</span><span class="mcp">MCP / tool</span><span class="llm">LLM (Kiro)</span><span class="db">Memory / DB</span><span class="n8">n8n</span></div>
+<div class="sw">
+<div class="row hd"><div>Lane</div><div>1 Intake</div><div>2 Fetch</div><div>3 Understand</div><div>4 Discover</div><div>5 Design</div><div>6 Validate</div><div>7 Review</div><div>8 Human gate</div><div>9 Publish</div></div>
+
+<div class="row"><div class="n">Human</div><div><div class="b hum">Enter ticket ID; Confluence button</div></div><div><div class="b hum">Add pages to allow-list</div></div><div><div class="b hum">Ask agent (any stage)</div></div><div><div class="b hum">Approve exploration</div></div><div><div class="b hum">Preview prompt</div></div><div></div><div></div><div><div class="b hum">Answer questions; Reopen with query</div></div><div><div class="b hum">Open files / Teams link</div></div></div>
+
+<div class="row"><div class="n">UI + FastAPI</div><div><div class="b ui">POST /cycles; Kiro and MCP status</div></div><div><div class="b ui">Fetch progress, cache hit/miss</div></div><div><div class="b ui">Stage view (SSE), chat</div></div><div><div class="b ui">Browser step log</div></div><div><div class="b ui">Outputs viewer</div></div><div><div class="b ui">Rule results</div></div><div><div class="b ui">Review view</div></div><div><div class="b ui">Question inbox</div></div><div><div class="b ui">Versions, diff, Usage page</div></div></div>
+
+<div class="row"><div class="n">Orchestrator</div><div><div class="b orc">Create cycle, ticket lock, load memory</div></div><div><div class="b orc">Run Jira + Confluence in parallel</div></div><div><div class="b orc">Build context pack, run Planner</div></div><div><div class="b orc">Reuse flows or explore</div></div><div><div class="b orc">Run Designer (changed items only)</div></div><div><div class="b orc">Loop max 3, failed cases only</div></div><div><div class="b orc">New gaps -> Planner delta</div></div><div><div class="b orc">HOLD until answered</div></div><div><div class="b orc">Close, save to OUTPUT_DIR, call n8n</div></div></div>
+
+<div class="row"><div class="n">Jira Analyst (code)</div><div></div><div><div class="b code">Ticket Bundle: ticket, parent, siblings, links, all comments, attachments; version check</div><div class="b sub">Linked-Ticket Crawler</div><div class="b sub">Attachment Extractor</div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div></div>
+<div class="row"><div class="n">Confluence Reader (code)</div><div></div><div><div class="b code">Page + linked pages + images, allow-list check, version check</div><div class="b sub">Allow-list Guard</div><div class="b sub">Page Differ</div></div><div></div><div></div><div></div><div></div><div><div class="b code">Pages for Reviewer</div></div><div></div><div></div></div>
+<div class="row"><div class="n">Planner (+ sub)</div><div></div><div></div><div><div class="b pl">Requirements, use cases (business role), gaps, questions</div><div class="b sub">Use-Case Extractor</div><div class="b sub">Ambiguity Detector</div></div><div></div><div></div><div></div><div><div class="b pl">Delta</div></div><div></div><div></div></div>
+<div class="row"><div class="n">App Explorer (+ sub)</div><div></div><div></div><div></div><div><div class="b ex">Replay known flows (code); read new screens (LLM)</div><div class="b sub">Login-Flow Runner</div><div class="b sub">Page Mapper</div></div><div></div><div></div><div></div><div></div><div></div></div>
+<div class="row"><div class="n">Test Designer (+ sub)</div><div></div><div></div><div></div><div></div><div><div class="b td">Scenarios + cases as JSON</div><div class="b sub">Scenario Writer</div><div class="b sub">Boundary/Negative</div><div class="b sub">Test-Data Helper</div></div><div><div class="b td">Fix by rule code</div></div><div></div><div></div><div></div></div>
+<div class="row"><div class="n">Test Validator (+ sub)</div><div></div><div></div><div></div><div></div><div></div><div><div class="b code">Layers 1, 2</div><div class="b va">Layers 3, 4 (batched)</div><div class="b sub">Quality Judge</div><div class="b sub">Verifiability Checker</div></div><div></div><div></div><div></div></div>
+<div class="row"><div class="n">Reviewer (+ sub)</div><div></div><div></div><div></div><div></div><div></div><div></div><div><div class="b rv">Opposite view, impact map</div><div class="b sub">Impact Analyzer</div><div class="b sub">Abuse/Security</div><div class="b sub">Regression Mapper</div></div><div></div><div></div></div>
+
+<div class="row"><div class="n">Code services</div><div><div class="b mcp">Mask, Policy, Audit</div></div><div><div class="b mcp">Atlassian MCP (read-only), Attachment extract</div></div><div><div class="b mcp">Prompt Builder, Memory</div></div><div><div class="b mcp">Playwright MCP, App Knowledge</div></div><div><div class="b mcp">Prompt Builder, Doc Renderer</div></div><div><div class="b mcp">Rules engine</div></div><div><div class="b mcp">Prompt Builder, Memory</div></div><div><div class="b mcp">Question svc (.md + DB)</div></div><div><div class="b mcp">Doc Renderer, Traceability builder</div></div></div>
+<div class="row"><div class="n">LLM (Kiro)</div><div></div><div></div><div><div class="b llm">1 call</div></div><div><div class="b llm">new screens only</div></div><div><div class="b llm">batched</div></div><div><div class="b llm">judge, batched</div></div><div><div class="b llm">1 call</div></div><div><div class="b llm">chat answers</div></div><div></div></div>
+<div class="row"><div class="n">PostgreSQL + files</div><div><div class="b db">cycles, locks</div></div><div><div class="b db">ticket_bundle, confluence_pages, files</div></div><div><div class="b db">requirement_models v</div></div><div><div class="b db">app_knowledge v</div></div><div><div class="b db">scenarios v, testcases v</div></div><div><div class="b db">validation_reports</div></div><div><div class="b db">reviews, impact_map</div></div><div><div class="b db">questions, answers, chat</div></div><div><div class="b db">revisions, audit_log, usage_log</div></div></div>
+<div class="row"><div class="n">n8n</div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div><div class="b n8">Files exist in OUTPUT_DIR -> Teams message</div><div class="b n8">Daily: cache older than 10 days removed</div></div></div>
+</div>
+<p>Hold rule: when a human answer is missing, the cycle stops at that stage and nothing after it runs. Tasks already running in parallel at that moment (for example the Jira and Confluence fetch) finish and are saved.</p>
+
+<h2>6. Confluence: download button and allow-list</h2>
+<ol>
+<li>In the UI you paste a page URL or ID (or pick a link found in a ticket) and press <b>Download</b>.</li>
+<li>Choose the access mode: <code>this page only</code>, <code>children only</code>, <code>this page and children</code>, or <code>single page inside a folder</code>. The ID and mode are saved in the allow-list (database; also exported to <code>confluence_allowlist.yaml</code>).</li>
+<li>Flow: local/Postgres first. If the page is stored and its version is current, use it. If missing or older, fetch read-only from Confluence, run the allow-list check, then store raw content, cleaned text, linked pages (inside the allow-list), and images and attachments as files.</li>
+<li><b>Force refresh</b> button. <b>Download to PC</b> button (zip of Markdown + images).</li>
+<li>A page linked from a ticket but not in the allow-list is shown as "blocked" in the digest with an <b>Add to allow-list</b> button. The cycle does not stop. <b>[default]</b></li>
+</ol>
+
+<h2>7. Jira Ticket Bundle</h2>
+<ul>
+<li>One fetch-and-store flow builds the bundle: ticket, parent, parent's other children, linked tickets, all comments, attachments (downloaded as files), linked Confluence page IDs.</li>
+<li>Stored in Postgres and on disk, keyed by ticket + Jira <code>updated</code> value. The next cycle compares <code>updated</code> (one small call). Same value means no re-fetch. A Refresh button forces it.</li>
+<li>Attachments <b>[default]</b>: text, markdown, csv, json, pdf, docx, xlsx, pptx are extracted by code. Limits: 10 MB per file, 50 MB per ticket. Images are saved, and local OCR (Tesseract in the container) extracts text. A vision call is never automatic. A button "Analyze image with LLM" shows the cost estimate first.</li>
+<li>Only read (GET) operations. Nothing is written, uploaded or modified in Jira or Confluence.</li>
+</ul>
+
+<h2>8. Playwright and App Knowledge</h2>
+<ul>
+<li>Application URL, username and password come from <code>.env</code>. They are masked in snapshots, logs and prompts and never written to <code>03-app-knowledge.md</code> (only the variable names).</li>
+<li>Test environment only, domain allow-list (<code>APP_ALLOWED_DOMAINS</code>), no file upload, delete or payment.</li>
+<li>Form submits <b>[default]</b>: login and search only. Anything else is blocked until you add it in Settings.</li>
+<li>Exploration approval <b>[default]</b>: required each cycle until you set it to automatic in Settings.</li>
+<li>Stored flows (<code>FLOW-login</code>, <code>FLOW-search</code>) replay with code. A failed replay marks the flow STALE and triggers rediscovery. Playwright uses text snapshots, not images, and only the relevant part is sent to the LLM.</li>
+</ul>
+
+<h2>9. UI screens</h2>
+<table>
+<tr><th>Screen</th><th>Purpose</th></tr>
+<tr><td>Tickets</td><td>Enter ticket IDs, validation, list with status, last revision, last fetched</td></tr>
+<tr><td>Cycle</td><td>Live 9-stage timeline, each agent/sub-agent state and current tool, errors, Resume/Retry</td></tr>
+<tr><td>Ask the agent</td><td>Chat on every stage; "Apply as change" reopens from that stage; prompt preview before send</td></tr>
+<tr><td>Clarifications</td><td>Open questions with options and proposed default, role label, answer form, history</td></tr>
+<tr><td>Outputs</td><td>Markdown viewer 01 to 08, traceability, revision picker, diff, export zip, open in OUTPUT_DIR</td></tr>
+<tr><td>Confluence</td><td>Download button, allow-list manager, page versions, force refresh, blocked links</td></tr>
+<tr><td>Jira bundles</td><td>Stored bundles, attachments, extraction status, refresh</td></tr>
+<tr><td>MCP status</td><td>Connected or not, last call, tools exposed, read-only flag, <b>Restart</b> when not connected</td></tr>
+<tr><td>Memory</td><td>Stored versions, decisions, caches with age and expiry, compare versions</td></tr>
+<tr><td>App Knowledge</td><td>Flows, last verified, STALE flags, screenshots</td></tr>
+<tr><td>Usage</td><td>Tokens/credits per call, per cycle, per agent, per day; cache hit rate; model used</td></tr>
+<tr><td>Audit log</td><td>All tool and LLM calls, denials, durations</td></tr>
+<tr><td>Settings / Health</td><td>Kiro login state and mode, approvals, allowed submits, model per agent, n8n and folder status</td></tr>
+</table>
+<p>Also included: rating (thumbs and note) per generated case, retry/resume, one API client with common error handling, one error boundary, toast component, shared table and Markdown viewer.</p>
+
+<h2>10. Validation, traceability, errors</h2>
+<ul>
+<li>Valid test case: four layers, rule codes, in <code>templates/10-validation-rules.md</code>.</li>
+<li>Traceability matrix is code-generated from IDs. Every new artifact has prompt_version and template_version in front matter.</li>
+<li>One error model <code>{code, message, stage, retryable, cycle_id}</code> across API and UI. Retry with backoff on Atlassian 429, Kiro timeouts and invalid JSON. Failed cycles resume from checkpoint.</li>
+<li>Audit log (structured, async inserts) plus the Usage log. No Langfuse/LangSmith.</li>
+<li>Ticket lock in Postgres prevents two runs on the same ticket in one database.</li>
+</ul>
+
+<h2>11. Docker services</h2>
+<table>
+<tr><th>Container</th><th>Purpose</th></tr>
+<tr><td>ui</td><td>React build behind nginx</td></tr>
+<tr><td>api</td><td>FastAPI, orchestrator, agents, Kiro CLI (container_login mode), Tesseract</td></tr>
+<tr><td>postgres</td><td>PostgreSQL (pgvector-ready image)</td></tr>
+<tr><td>mcp-atlassian</td><td>Jira + Confluence read-only</td></tr>
+<tr><td>mcp-playwright</td><td>Playwright MCP with browsers</td></tr>
+<tr><td>mcp-memory, mcp-template</td><td>Thin custom MCP wrappers over services</td></tr>
+<tr><td>n8n</td><td>Teams message after save, 10-day cache cleanup</td></tr>
+<tr><td>kiro-bridge (host process, only in host_bridge mode)</td><td>Local wrapper over Windows kiro-cli, bound to localhost</td></tr>
+</table>
+<pre>
+app/ api/ orchestrator/ agents/ subagents/ services/ tools/ mcp_clients/ mcp_servers/ llm/ (provider.py, kiro_provider.py)
+     db/ schemas/ rules/ renderers/ prompts/ (versioned) config/ errors.py
+ui/  src/ pages/ components/ api/ errors/        templates/ 01..10        tests/ unit, contract, policy-denial, e2e
+.env.example   docker-compose.yml
+</pre>
+
+<h2>12. Memory and retrieval</h2>
+<p>Agents never query the database directly. The Memory service serves them (and the UI) by exact key: cycle ID, ticket + revision, page ID + version, flow name, ticket + topic for decisions. Semantic search is deferred. Chat Q&A is saved against the ticket and stage.</p>
+
+<h2>13. Phases</h2>
+<table>
+<tr><th>Phase</th><th>Scope</th><th>Done when</th></tr>
+<tr><td>0</td><td>Compose (api, postgres, ui shell), error model, Usage log, <b>Kiro spike</b> (SSO in container vs host bridge, models, JSON, latency, credits)</td><td>Valid JSON from Kiro from the chosen mode; spike report</td></tr>
+<tr><td>1</td><td>Atlassian read-only, Ticket Bundle, Confluence download button + allow-list, masking, policy, audit</td><td>Ticket ID gives a bundle; write attempt and blocked page are denied by tests</td></tr>
+<tr><td>2</td><td>Orchestrator, Prompt Builder, prompt preview, Planner, question hold, UI: Tickets, Cycle, Clarifications, Usage</td><td>Cycle holds and resumes after a UI answer</td></tr>
+<tr><td>3</td><td>Designer, Validator, Doc Renderer, traceability, Outputs viewer</td><td>Cases render to .md and pass rule layers</td></tr>
+<tr><td>4</td><td>Reviewer, chat, reopen with revisions and diff</td><td>Reopen makes revision 2 with changed items only</td></tr>
+<tr><td>5</td><td>App Explorer, Playwright MCP, App Knowledge</td><td>Login flow stored and replayed without LLM</td></tr>
+<tr><td>6</td><td>MCP status and restart, Memory screens, n8n folder + Teams, cache cleanup</td><td>Files in OUTPUT_DIR trigger a Teams message</td></tr>
+<tr><td>7</td><td>CI/CD, AWS, UI login, Ollama option</td><td>As agreed later</td></tr>
+</table>
+
+<h2>14. Risks to watch</h2>
+<ul>
+<li>Kiro SSO session expiry mid-cycle: the cycle pauses with "Kiro login required", resumes after login.</li>
+<li>Subprocess latency and credit use per call: measured in the spike before building on it.</li>
+<li>Image text from OCR can be wrong. Evidence from OCR is tagged so the Validator does not treat it as certain.</li>
+<li>Application login with MFA would block Playwright (see question 1).</li>
+</ul>
+
+<h2>15. Open items</h2>
+<ol>
+<li>Does the application you will test with Playwright use MFA or captcha at login, or only username and password?</li>
+<li>Variable names in <code>.env.example</code>: add or rename anything you want.</li>
+<li>Confirm the <b>[default]</b> choices above: blocked linked pages do not stop the cycle, exploration needs approval each cycle, only login and search may be submitted, cache cleanup counts from last fetch.</li>
+<li>Output folder path for <code>OUTPUT_DIR</code> and the Teams webhook (can be added later; the app works without them).</li>
+</ol>
+</body></html>

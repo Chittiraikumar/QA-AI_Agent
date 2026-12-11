@@ -1,0 +1,91 @@
+{
+  "_about": "Recorded navigation flows for the App Explorer. Code replays them by visible label (no LLM). No secrets here: login uses APP_USERNAME / APP_PASSWORD from .env. Ops: open {path}, menu {icon, name}, click {label}, type {label, text}, pick {label} (first option starting with label), wait {seconds}. 'signal' must be visible after the replay. Values such as SYD_CAT / 1013 are example test data seen in the QA application.",
+  "flows": [
+    {
+      "name": "Search Station (Catering Station Master)",
+      "aliases": ["search station", "catering station master", "search caterer"],
+      "signal": "Edit Caterer",
+      "steps": [
+        {"op": "menu", "icon": 4, "name": "Search Station", "home": "/app/asm/dashboard"},
+        {"op": "click", "label": "Search"},
+        {"op": "wait", "seconds": 4}
+      ]
+    },
+    {
+      "name": "Edit Catering Station",
+      "aliases": ["edit caterer", "edit catering station", "catering station details"],
+      "signal": "Detailed Inventory on Hand",
+      "steps": [
+        {"op": "menu", "icon": 4, "name": "Search Station", "home": "/app/asm/dashboard"},
+        {"op": "click", "label": "Search"},
+        {"op": "wait", "seconds": 4},
+        {"op": "type", "label": "All Column Search", "text": "SYD_CAT"},
+        {"op": "wait", "seconds": 3},
+        {"op": "click", "label": "Edit Caterer"},
+        {"op": "wait", "seconds": 5}
+      ]
+    },
+    {
+      "name": "Detailed Inventory on Hand (Catering Station)",
+      "aliases": ["detailed inventory on hand", "inventory on hand"],
+      "signal": "SKU/Part Code - Name",
+      "steps": [
+        {"op": "menu", "icon": 4, "name": "Search Station", "home": "/app/asm/dashboard"},
+        {"op": "click", "label": "Search"},
+        {"op": "wait", "seconds": 4},
+        {"op": "type", "label": "All Column Search", "text": "SYD_CAT"},
+        {"op": "wait", "seconds": 3},
+        {"op": "click", "label": "Edit Caterer"},
+        {"op": "wait", "seconds": 5},
+        {"op": "click", "label": "Detailed Inventory on Hand"},
+        {"op": "wait", "seconds": 5},
+        {"op": "type", "label": "SKU/Part Code - Name", "text": "1013"},
+        {"op": "wait", "seconds": 4},
+        {"op": "pick", "label": "1013-"},
+        {"op": "click", "label": "Search"},
+        {"op": "wait", "seconds": 6}
+      ]
+    },
+    {
+      "name": "Transaction History popup (from Detailed Inventory on Hand)",
+      "aliases": ["transaction history", "transaction reference"],
+      "signal": "Transaction Reference",
+      "steps": [
+        {"op": "menu", "icon": 4, "name": "Search Station", "home": "/app/asm/dashboard"},
+        {"op": "click", "label": "Search"},
+        {"op": "wait", "seconds": 4},
+        {"op": "type", "label": "All Column Search", "text": "SYD_CAT"},
+        {"op": "wait", "seconds": 3},
+        {"op": "click", "label": "Edit Caterer"},
+        {"op": "wait", "seconds": 5},
+        {"op": "click", "label": "Detailed Inventory on Hand"},
+        {"op": "wait", "seconds": 5},
+        {"op": "type", "label": "SKU/Part Code - Name", "text": "1013"},
+        {"op": "wait", "seconds": 4},
+        {"op": "pick", "label": "1013-"},
+        {"op": "click", "label": "Search"},
+        {"op": "wait", "seconds": 6},
+        {"op": "click", "label": "Transaction History"},
+        {"op": "wait", "seconds": 8}
+      ]
+    },
+    {
+      "name": "Search Count Schedule",
+      "aliases": ["search count schedule", "count schedule"],
+      "signal": "Count Schedule",
+      "steps": [
+        {"op": "menu", "icon": 4, "name": "Search Count Schedule", "home": "/app/asm/dashboard"},
+        {"op": "wait", "seconds": 4}
+      ]
+    },
+    {
+      "name": "Search Order (Purchasing/Distribution)",
+      "aliases": ["search order", "purchase order", "distribution order", "order number"],
+      "signal": "Order Number",
+      "steps": [
+        {"op": "menu", "icon": 4, "name": "Search Order", "home": "/app/asm/dashboard"},
+        {"op": "wait", "seconds": 4}
+      ]
+    }
+  ]
+}

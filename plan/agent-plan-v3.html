@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Multi-Agent Test Design Plan v3</title>
+<style>
+body{font-family:Segoe UI,Arial,sans-serif;margin:24px;color:#1b1f24;max-width:1600px}
+h2{border-bottom:2px solid #d0d7de;padding-bottom:4px;margin-top:38px}
+table{border-collapse:collapse;width:100%;margin:10px 0}th,td{border:1px solid #d0d7de;padding:6px 8px;vertical-align:top;font-size:13px}
+th{background:#f3f4f6;text-align:left}
+code,pre{background:#f3f4f6;border-radius:3px;font-size:12.5px}code{padding:1px 4px}pre{padding:10px;border:1px solid #d0d7de;overflow:auto}
+.sw{border:1px solid #666;margin:8px 0;font-size:12px}
+.row{display:grid;grid-template-columns:170px repeat(9,1fr);border-bottom:1px solid #bbb;min-height:50px}
+.row>div{padding:4px;border-left:1px solid #ddd}
+.row>.n{background:#eef2f7;font-weight:600;border-left:0}
+.hd>div{background:#24292f;color:#fff;font-weight:600;text-align:center;min-height:0}
+.b{border-radius:5px;padding:3px 4px;margin-bottom:3px;color:#111;border:1px solid rgba(0,0,0,.15)}
+.ui{background:#e6e6e6}.orc{background:#c9d4ff}.pl{background:#cfe8ff}.ja{background:#d8f5d0}.td{background:#fff3b0}.va{background:#ffd9c2}.rv{background:#f5cdf0}.cf{background:#d9d9ff}.ex{background:#c8f5f5}
+.sub{background:#fff;border-style:dashed}.mcp{background:#ffe9a8}.db{background:#c8f0e6}.hum{background:#ffb3b3;font-weight:600}.n8{background:#ffd6e8}.llm{background:#eadcff}
+.lg span{display:inline-block;padding:2px 8px;margin:2px 4px 2px 0;border-radius:4px;font-size:12px;border:1px solid #aaa}
+.box{background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:10px;margin:10px 0}
+.warn{background:#fff3cd;border:1px solid #e0c060;border-radius:6px;padding:10px;margin:10px 0}
+.open{background:#fff3cd;border:1px solid #e0c060;padding:1px 6px;border-radius:4px;font-size:12px}
+</style></head><body>
+<h1>Multi-Agent Test Design System, Plan v3</h1>
+<div class="box">Changes from v2: Kiro as LLM, full UI, ask-agent at every stage, reopen completed work, App Explorer (Playwright) before design, Teams/e-mail delivery through n8n, Markdown templates (see <code>templates/</code>), cache cleanup job. Undecided items are marked <span class="open">OPEN</span> and listed in section 14.</div>
+
+<h2>1. Kiro as the LLM: what is possible</h2>
+<div class="warn"><b>Reading the token Kiro stores locally is not a good option.</b> The login session is stored by Kiro CLI on the machine for its own use. It is not a documented interface, it expires and refreshes, and it lives on the Windows host while the agents run in Linux containers, so containers cannot use it. Copying it into another program may also breach Kiro's terms. I recommend not doing it.</div>
+<table>
+<tr><th>Supported way</th><th>How</th><th>Fit</th></tr>
+<tr><td><b>A. Kiro API key (recommended)</b></td><td>Each person creates a key at app.kiro.dev (Pro, Pro+, Pro Max or Power plan) and puts <code>KIRO_API_KEY=ksk_...</code> in their own <code>.env</code>. The container runs <code>kiro-cli chat --no-interactive "prompt"</code>.</td><td>Works in containers, CI and AWS later. One key per person keeps usage and revocation separate. Credits come from that person's subscription.</td></tr>
+<tr><td>B. Device-flow login inside the container</td><td><code>kiro-cli login</code> in the container, code entered in a browser, login kept on a Docker volume.</td><td>No key, but needs a manual login per laptop and per session expiry. A stored login takes precedence over the API key.</td></tr>
+</table>
+<p><b>How the app uses it:</b> <code>llm/kiro_provider.py</code> sends a prompt, gets text back, and validates it against a Pydantic schema, with retries on invalid output. Kiro runs with no tools trusted, so it only writes text. All Jira, Confluence, Playwright and memory calls stay in our Python tool layer, so read-only rules, masking, policy and audit are not bypassed.</p>
+<p><b>Consequences to accept:</b> each LLM call is a subprocess (slower than an API call); structured JSON depends on prompt plus validation; Kiro credits are consumed per call, so a many-agent cycle is costly; model choice is limited to what the CLI offers; CLI behaviour can change between versions. Phase 0 includes a spike to prove the Linux CLI install in Docker, JSON reliability, latency and credits per cycle before anything else is built. If the spike fails, the provider interface lets us switch to another LLM without touching agents.</p>
+
+<h2>2. Architecture</h2>
+<pre>
+ BROWSER UI (React)  ->  FastAPI (REST + live events by SSE)  ->  Orchestrator (LangGraph)  ->  Agents / sub-agents
+                                                                          |
+                                      Tool layer: Agent -> Tool registry -> Service -> MCP client -> MCP server
+                                      (policy check + masking + audit log on every call)
+                                                                          |
+   MCP servers: mcp-atlassian (Jira + Confluence, read-only) | Playwright MCP | Memory MCP | Template MCP
+   LLM: Kiro CLI subprocess (KiroProvider)       Storage: PostgreSQL (+pgvector later) + Markdown files on a volume
+   n8n: delivery (Teams, e-mail, folder) + cache cleanup job   <-  webhook from FastAPI when a cycle completes
+</pre>
+
+<h2>3. Agents (7) and sub-agents</h2>
+<table>
+<tr><th>Agent</th><th>Sub-agents</th><th>May call</th><th>Tools / MCP</th><th>Output (template)</th></tr>
+<tr><td>Main Orchestrator</td><td>spawner, gate manager, query router</td><td>All</td><td>Memory service, policy service</td><td>cycle state, audit</td></tr>
+<tr><td>1 Planner</td><td>Use-Case Extractor, Ambiguity Detector</td><td>Confluence Reader</td><td>Memory search</td><td>01 requirement model</td></tr>
+<tr><td>2 Jira Analyst</td><td>Linked-Ticket Crawler (depth 1), Comment/Attachment Reader</td><td>Confluence Reader</td><td>mcp-atlassian Jira read tools</td><td>02 ticket digest</td></tr>
+<tr><td>3 Confluence Reader</td><td>Allow-list Guard (code), Page Differ</td><td>none</td><td>mcp-atlassian Confluence read tools</td><td>cache + page versions</td></tr>
+<tr><td>4 App Explorer (new)</td><td>Login-Flow Runner, Page Mapper</td><td>none</td><td>Playwright MCP (read-only), App Knowledge service</td><td>03 app knowledge</td></tr>
+<tr><td>5 Test Designer</td><td>Scenario Writer, Boundary/Negative Helper, Test-Data Helper</td><td>Planner, Confluence Reader</td><td>Template service, App Knowledge</td><td>04 scenarios, 05 test cases</td></tr>
+<tr><td>6 Test Validator</td><td>Schema/Hygiene Checker (code), Quality Judge, Verifiability Checker</td><td>Test Designer</td><td>Rules engine</td><td>06 validation report</td></tr>
+<tr><td>7 Reviewer</td><td>Impact Analyzer, Abuse/Security Helper, Regression Mapper</td><td>Planner, Confluence Reader</td><td>Memory search, Confluence read</td><td>07 review report</td></tr>
+</table>
+<p>The Reviewer uses its own prompt that argues against the implementation. It never edits the Designer's files. It only writes the report and proposed extra cases. The traceability matrix (08) is built by code from front matter IDs.</p>
+
+<h2>4. Swim-lane, one cycle (all actors)</h2>
+<div class="lg"><span class="hum">Human</span><span class="ui">UI / FastAPI</span><span class="orc">Orchestrator</span><span class="pl">Planner</span><span class="ja">Jira</span><span class="cf">Confluence</span><span class="ex">App Explorer</span><span class="td">Designer</span><span class="va">Validator</span><span class="rv">Reviewer</span><span class="sub">Sub-agent</span><span class="mcp">MCP / tool</span><span class="llm">LLM (Kiro)</span><span class="db">Memory / DB</span><span class="n8">n8n</span></div>
+<div class="sw">
+<div class="row hd"><div>Lane</div><div>1 Intake</div><div>2 Understand</div><div>3 Fetch</div><div>4 Discover</div><div>5 Design</div><div>6 Validate</div><div>7 Review</div><div>8 Human gate</div><div>9 Publish</div></div>
+
+<div class="row"><div class="n">Human</div><div><div class="b hum">Enter ticket ID</div></div><div><div class="b hum">Ask agent (any stage)</div></div><div></div><div><div class="b hum">Approve exploration</div></div><div></div><div></div><div></div><div><div class="b hum">Answer .md questions; Reopen with query</div></div><div><div class="b hum">Read, download</div></div></div>
+
+<div class="row"><div class="n">UI + FastAPI</div><div><div class="b ui">Ticket page, POST /cycles</div></div><div><div class="b ui">Live stage view (SSE), chat panel</div></div><div><div class="b ui">Fetch progress, MCP status</div></div><div><div class="b ui">Browser step log</div></div><div><div class="b ui">Outputs viewer</div></div><div><div class="b ui">Rule results</div></div><div><div class="b ui">Review view</div></div><div><div class="b ui">Question inbox, reopen button</div></div><div><div class="b ui">Versions, diff, download</div></div></div>
+
+<div class="row"><div class="n">Orchestrator</div><div><div class="b orc">Create cycle, take ticket lock, load memory</div></div><div><div class="b orc">Run Planner; route chat queries</div></div><div><div class="b orc">Run Jira + Confluence in parallel</div></div><div><div class="b orc">Plan exploration or reuse known flows</div></div><div><div class="b orc">Run Designer</div></div><div><div class="b orc">Loop max 3 with Designer</div></div><div><div class="b orc">New gaps -> back to Planner (delta)</div></div><div><div class="b orc">HOLD cycle until answers; resume or restart from stage</div></div><div><div class="b orc">Close cycle, fire webhook</div></div></div>
+
+<div class="row"><div class="n">1 Planner (+ sub)</div><div></div><div><div class="b pl">Requirement model</div><div class="b sub">Use-Case Extractor</div><div class="b sub">Ambiguity Detector</div></div><div></div><div></div><div></div><div></div><div><div class="b pl">Apply delta</div></div><div></div><div></div></div>
+<div class="row"><div class="n">2 Jira Analyst (+ sub)</div><div></div><div></div><div><div class="b ja">Ticket + parent + linked tickets digest</div><div class="b sub">Linked-Ticket Crawler</div></div><div></div><div></div><div></div><div></div><div></div><div></div></div>
+<div class="row"><div class="n">3 Confluence Reader (+ sub)</div><div></div><div></div><div><div class="b cf">Linked pages, version check</div><div class="b sub">Allow-list Guard (code)</div><div class="b sub">Page Differ</div></div><div></div><div></div><div></div><div><div class="b cf">Pages for Reviewer</div></div><div></div><div></div></div>
+<div class="row"><div class="n">4 App Explorer (+ sub)</div><div></div><div></div><div></div><div><div class="b ex">Explore screens needed by requirement</div><div class="b sub">Login-Flow Runner</div><div class="b sub">Page Mapper</div></div><div></div><div></div><div></div><div></div><div></div></div>
+<div class="row"><div class="n">5 Test Designer (+ sub)</div><div></div><div></div><div></div><div></div><div><div class="b td">Scenarios + cases (CONFIRMED / ASSUMED / BLOCKED)</div><div class="b sub">Scenario Writer</div><div class="b sub">Boundary/Negative</div><div class="b sub">Test-Data Helper</div></div><div><div class="b td">Fix per rule code</div></div><div></div><div></div><div></div></div>
+<div class="row"><div class="n">6 Test Validator (+ sub)</div><div></div><div></div><div></div><div></div><div></div><div><div class="b va">4-layer rules (doc 10)</div><div class="b sub">Schema/Hygiene (code)</div><div class="b sub">Quality Judge</div><div class="b sub">Verifiability Checker</div></div><div></div><div></div><div></div></div>
+<div class="row"><div class="n">7 Reviewer (+ sub)</div><div></div><div></div><div></div><div></div><div></div><div></div><div><div class="b rv">Opposite view, impact map</div><div class="b sub">Impact Analyzer</div><div class="b sub">Abuse/Security</div><div class="b sub">Regression Mapper</div></div><div></div><div></div></div>
+
+<div class="row"><div class="n">MCP / tools</div><div></div><div><div class="b mcp">Memory MCP</div></div><div><div class="b mcp">mcp-atlassian (read-only)</div></div><div><div class="b mcp">Playwright MCP; App Knowledge svc</div></div><div><div class="b mcp">Template svc</div></div><div><div class="b mcp">Rules engine</div></div><div><div class="b mcp">Memory search, Atlassian read</div></div><div><div class="b mcp">Question svc (.md + DB)</div></div><div><div class="b mcp">Traceability builder (code)</div></div></div>
+<div class="row"><div class="n">LLM (Kiro CLI)</div><div></div><div><div class="b llm">Kiro</div></div><div><div class="b llm">Kiro (summaries)</div></div><div><div class="b llm">Kiro (reads snapshots)</div></div><div><div class="b llm">Kiro</div></div><div><div class="b llm">Kiro (quality judge)</div></div><div><div class="b llm">Kiro</div></div><div><div class="b llm">Kiro (answers chat)</div></div><div></div></div>
+<div class="row"><div class="n">PostgreSQL + files</div><div><div class="b db">cycles, locks</div></div><div><div class="b db">requirement_models v</div></div><div><div class="b db">ticket_cache, confluence_cache</div></div><div><div class="b db">app_knowledge v, evidence</div></div><div><div class="b db">scenarios v, testcases v</div></div><div><div class="b db">validation_reports</div></div><div><div class="b db">reviews, impact_map</div></div><div><div class="b db">questions, answers, chat_threads</div></div><div><div class="b db">revisions, audit_log</div></div></div>
+<div class="row"><div class="n">n8n</div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div><div class="b n8">Send to Teams / e-mail / folder</div><div class="b n8">Daily: clear cache older than 10 days</div></div></div>
+</div>
+
+<h2>5. Ask-agent and reopen (every stage)</h2>
+<pre>
+Chat on any stage:   user question -> Query Router -> agent that owns the stage
+                     context = that stage's artifact + its sources + decisions + memory
+                     reply is READ-ONLY by default (explains, cites sources); stored in chat_threads
+
+Reopen:              user presses "Reopen from stage X" with a query
+                     -> new revision N+1 (old revision stays, nothing overwritten)
+                     -> query saved as a HUMAN decision
+                     -> stage X and everything after it re-run; earlier stages are reused
+                     -> diff view between revision N and N+1
+Cycle states:        RUNNING -> WAITING_HUMAN -> RUNNING -> COMPLETED -> REOPENED -> RUNNING ... | FAILED (resumable)
+</pre>
+<p>A chat answer that reveals a real gap offers a button: "Apply as change (reopen from stage X)". That keeps questions and changes separate and traceable.</p>
+
+<h2>6. Clarification flow (holds the process)</h2>
+<ol>
+<li>Any agent returns <code>NEEDS_HUMAN</code> with question data.</li>
+<li>The Question service writes <code>clarifications/&lt;ticket&gt;/Q-&lt;stage&gt;-NNN.md</code> from template 09 and a DB row (DB is the source of truth, the file is the readable copy).</li>
+<li>The cycle moves to <code>WAITING_HUMAN</code> and stops. It does not guess.</li>
+<li>The user answers in the UI inbox (each question shows the suggested role: BA, Dev, QA, PO). The answer is saved in the file and the DB, and then the cycle resumes.</li>
+<li>Answers become memory: the same question is never asked twice for the same ticket.</li>
+<li>Teams: for now n8n only posts a notification ("3 questions waiting", with a link). Answering inside Teams needs a Teams bot or Adaptive Card flow, which is a later phase.</li>
+</ol>
+
+<h2>7. Playwright: your approach, my assessment</h2>
+<p><b>Your idea is right and I recommend it:</b> a ticket and a Confluence page rarely list every button, label and state. Looking at the running application before designing gives more correct and more automatable cases. Risks and how the design handles them:</p>
+<table>
+<tr><th>Point</th><th>Handling</th></tr>
+<tr><td>The new feature does not exist yet</td><td>Explore only the existing screens the requirement touches (entry screens, neighbouring features, shared components). Everything seen is tagged <code>OBSERVED</code>. New behaviour stays <code>JIRA/CONFLUENCE/ASSUMED</code>. Differences between docs and the app become questions.</td></tr>
+<tr><td>Reusable tools (login etc.)</td><td>An <b>App Knowledge library</b> stores flows as <code>FLOW-login</code>, <code>FLOW-search</code> in template 03, with screen map, last verified date, and revision. The next cycle reuses a flow. If it fails, it is marked STALE and rediscovered. This is also the base for automation scripts later.</td></tr>
+<tr><td>Credentials</td><td>Files hold only the secret key name (for example <code>APP_TEST_USER_STANDARD</code>). Values live in <code>.env</code>. Masked in logs, snapshots and LLM prompts.</td></tr>
+<tr><td>Safety</td><td>Test environment only, domain allow-list, read-only exploration. Form submit is allowed only for flows you list (for example login, search). No file upload, no delete, no payment.</td></tr>
+<tr><td>LLM cost</td><td>Playwright MCP returns text accessibility snapshots, which are cheaper than screenshots. Screenshots are saved as evidence files but not sent to the LLM unless needed.</td></tr>
+<tr><td>Login problems</td><td>SSO or MFA can block automation. This needs a test account without MFA or a saved session state. <span class="open">OPEN</span> (question 6).</td></tr>
+<tr><td>Cost of running every cycle</td><td>Planner decides whether exploration is needed. You approve it at a gate for the first runs.</td></tr>
+</table>
+
+<h2>8. Atlassian integration</h2>
+<ul>
+<li>Server: <code>mcp-atlassian</code> in its own container (Linux, so the command is <code>uvx mcp-atlassian</code>, without <code>cmd /c</code>).</li>
+<li>Config from <code>.env</code> (git-ignored). Your sample uses <code>JIRA_EMAIL</code>, while the MCP server expects <code>JIRA_USERNAME</code>. The app will map one to the other. The server also needs the Confluence site URL. <code>CONFLUENCE_CLOUD_ID</code> is not obviously used by it <span class="open">OPEN</span> (question 3).</li>
+<li><b>Read-only is enforced by us, not by the token.</b> A standard Atlassian API token has the full rights of its owner. So the layers are: (1) a dedicated read-only service account if you can get one; (2) only read tools enabled in the MCP server (it has read-only and tool-filter settings, which I will verify in Phase 1 against the exact version); (3) our tool registry exposes only get/search tools; (4) the policy check logs and denies everything else. A test in Phase 1 proves a write attempt is denied.</li>
+</ul>
+<h3>Confluence allow-list (config file, owned by you)</h3>
+<pre>
+confluence_allowlist.yaml
+rules:
+  - id: 12345  mode: self_only              # this page only, children denied
+  - id: 23456  mode: descendants_only       # children and below, the page itself denied
+  - id: 34567  mode: self_and_descendants   # whole tree
+  - id: 45678  mode: page_only              # single page inside a folder, siblings denied
+deny:
+  - id: 99999                               # always wins
+</pre>
+<p>The Allow-list Guard checks each page ID and its ancestor chain against these rules before any agent sees the content. Linked pages found in a ticket go through the same check. Blocked pages appear in the ticket digest as "blocked".</p>
+
+<h2>9. UI scope (React, served from a container)</h2>
+<table>
+<tr><th>Screen</th><th>What it does</th></tr>
+<tr><td>Tickets</td><td>Enter ticket ID(s), validate format, list tickets with status and last revision</td></tr>
+<tr><td>Cycle / Agent process</td><td>Live timeline of 9 stages, each agent and sub-agent state, current tool call, errors, resume/retry button</td></tr>
+<tr><td>Ask the agent</td><td>Chat panel on every stage. "Apply as change" reopens from that stage</td></tr>
+<tr><td>Clarifications</td><td>Inbox of open questions with options and proposed default, answer form, history</td></tr>
+<tr><td>Outputs</td><td>Markdown viewer for 01 to 08, traceability matrix, revision picker, diff, download</td></tr>
+<tr><td>MCP status</td><td>Each MCP: running / stopped / unhealthy, last call, tools exposed, read-only flag. Enable/disable toggle <span class="open">OPEN</span> (question 7)</td></tr>
+<tr><td>Memory</td><td>Stored versions of requirement models, decisions, caches, app knowledge. Compare versions, see what is cached and when it expires</td></tr>
+<tr><td>App Knowledge</td><td>Reusable flows (login, search), last verified, STALE flags, screenshots</td></tr>
+<tr><td>Settings</td><td>Confluence allow-list (view), LLM health, Kiro credits note, template versions</td></tr>
+<tr><td>Audit log</td><td>Every tool and LLM call, denied calls, duration. Filter by cycle and agent</td></tr>
+</table>
+<p><b>Added by me (you asked for what you missed):</b> revision diff, approve/reject of a cycle, cost/credit and time per cycle, notification settings for n8n, retry/resume from failure, export bundle (zip of all .md), health page, and a global error component with toasts. Shared components: one API client with common error handling, one error boundary, one table and markdown viewer.</p>
+
+<h2>10. Memory, retrieval, and caching</h2>
+<table>
+<tr><th>Memory</th><th>Storage</th><th>Retrieval</th></tr>
+<tr><td>Cycle state and checkpoints</td><td>Postgres</td><td>By cycle ID (resume after failure)</td></tr>
+<tr><td>Decisions and answers</td><td>Postgres <code>decisions</code></td><td>By ticket + topic, so questions are not repeated</td></tr>
+<tr><td>Ticket and page cache</td><td>Postgres with version and fetched_at</td><td>By key. Before use, a cheap version check decides if the cache is still valid</td></tr>
+<tr><td>Artifacts (01 to 08)</td><td>Files + Postgres rows with revision number</td><td>By ticket + revision; latest by default</td></tr>
+<tr><td>App Knowledge flows</td><td>Postgres + 03 files</td><td>By app + flow name</td></tr>
+<tr><td>Semantic search</td><td>Deferred (you chose to leave embeddings out for now)</td><td>Keyword and ID lookup first</td></tr>
+</table>
+<p>Agents never query the database directly. They go through the Memory service, which is shown to agents as the Memory MCP and to the UI as FastAPI endpoints.</p>
+<h3>What "rate limits and caching" means (you asked)</h3>
+<p>Atlassian Cloud limits how many API requests one user or token can send in a period. If it is exceeded, Atlassian answers HTTP 429 "too many requests" and temporarily refuses calls. Seven agents fetching the same page several times in one cycle can hit this. Caching keeps a copy of a fetched ticket or page so it is fetched once. The risk is a stale copy, so before using it we compare its version number with Atlassian's (one small call). The app also retries after a wait when it receives a 429. The n8n job deletes cached copies older than 10 days (cache only, never artifacts or answers).</p>
+
+<h2>11. Quality rules and traceability</h2>
+<ul>
+<li>Definition of a valid test case: four layers (structure, hygiene, quality, verifiability) with rule codes. Code checks run first and cost no LLM calls. Full list: <code>templates/10-validation-rules.md</code>.</li>
+<li>Every artifact carries front matter: ticket, revision, agent, prompt_version, template_version, sources with version. Only newly generated artifacts get this.</li>
+<li>Traceability matrix (08) is generated by code from IDs: REQ → UC → SC → TC → sources.</li>
+<li>Credential masking: before text goes to the LLM, into the cache, or into logs (token, password, key, Authorization header and similar patterns). Ticket IDs are not masked.</li>
+</ul>
+
+<h2>12. Failure handling and observability</h2>
+<ul>
+<li>One error model across API and UI: <code>{code, message, stage, retryable, cycle_id}</code>. FastAPI exception handlers produce it. The UI has one error component and one API client that read it.</li>
+<li>Retry with backoff for Atlassian (429, timeouts), the Kiro CLI (timeouts, invalid JSON), and Playwright. A failed cycle keeps its checkpoint and can be resumed from the UI.</li>
+<li>Observability: structured <code>audit_log</code> table with trace ID, agent, tool, duration, status, and credits where known. Inserts are asynchronous so they do not slow agents. No Langfuse/LangSmith for now. The audit log is enough for laptops and can be exported later.</li>
+<li>Concurrency: a database lock per ticket prevents two runs on the same ticket in one database. Each laptop has its own database.</li>
+</ul>
+
+<h2>13. Docker services and code layout</h2>
+<table>
+<tr><th>Container</th><th>Purpose</th></tr>
+<tr><td>ui</td><td>React app (static files behind nginx)</td></tr>
+<tr><td>api</td><td>FastAPI, orchestrator, agents, Kiro CLI installed in the image</td></tr>
+<tr><td>postgres</td><td>PostgreSQL (pgvector image ready for later)</td></tr>
+<tr><td>mcp-atlassian</td><td>Jira + Confluence, read-only</td></tr>
+<tr><td>mcp-playwright</td><td>Playwright MCP with browsers</td></tr>
+<tr><td>mcp-memory, mcp-template</td><td>Custom MCP servers</td></tr>
+<tr><td>n8n</td><td>Delivery to Teams/e-mail/folder, cache cleanup</td></tr>
+</table>
+<pre>
+app/  api/  orchestrator/  agents/  subagents/  services/  tools/  mcp_clients/  mcp_servers/  llm/ (provider.py, kiro_provider.py)
+      db/  schemas/  rules/  config/ (agents.yaml, confluence_allowlist.yaml)  errors.py
+ui/   src/ pages/ components/ api/ (one client)  errors/
+templates/  01..10 .md          tests/ (pytest: unit, contract, policy-denial, agent eval)
+docker/  docker-compose.yml (.env per person, never committed)
+</pre>
+
+<h2>14. Delivery phases (revised)</h2>
+<table>
+<tr><th>Phase</th><th>Scope</th><th>Done when</th></tr>
+<tr><td>0</td><td>Compose (api, postgres, ui shell), settings, error model, <b>Kiro CLI spike</b> (install in Linux image, API key, JSON reliability, latency, credits)</td><td>One validated LLM answer from the container; spike result reported to you</td></tr>
+<tr><td>1</td><td>mcp-atlassian read-only, Jira/Confluence services, allow-list guard, policy, masking, audit log</td><td>Ticket ID gives a digest; write attempt and non-allowed page are denied (tests)</td></tr>
+<tr><td>2</td><td>Orchestrator, Planner, clarification flow with hold, UI: Tickets, Cycle, Clarifications</td><td>Cycle holds on a question and resumes after UI answer</td></tr>
+<tr><td>3</td><td>Designer, Validator (4 layers), outputs viewer, traceability</td><td>Cases pass rule layers</td></tr>
+<tr><td>4</td><td>Reviewer, impact map, sub-agent limits, ask-agent chat, reopen and revisions</td><td>Reopen creates revision 2 with a diff</td></tr>
+<tr><td>5</td><td>App Explorer + Playwright MCP + App Knowledge library</td><td>Login flow stored and reused in the next cycle</td></tr>
+<tr><td>6</td><td>Memory screens, MCP status, audit view, n8n delivery and 10-day cache cleanup</td><td>Output reaches Teams/e-mail/folder; cleanup job runs</td></tr>
+<tr><td>7</td><td>CI pipeline, AWS, login for UI, Ollama option</td><td>As agreed</td></tr>
+</table>
+
+<h2>15. Questions that block design</h2>
+<p>See the chat message. They are numbered Q1 to Q12 there.</p>
+</body></html>

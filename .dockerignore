@@ -1,0 +1,12 @@
+.venv
+ui/node_modules
+ui/dist
+data
+output
+Requirement
+.git
+.env
+.env.*
+**/__pycache__
+.pytest_cache
+tests

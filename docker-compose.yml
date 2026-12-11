@@ -1,0 +1,107 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-agent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-agent}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agent} -d ${POSTGRES_DB:-agent}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    env_file:
+      - path: .env
+        required: false
+      - path: .env.us-qa          # application under test (BASE_URL, LOGIN_USERNAME, LOGIN_PASSWORD)
+        required: false
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-agent}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-agent}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      DATA_DIR: /app/data
+      OUTPUT_DIR: /app/output
+      REQUIREMENT_DIR: /app/Requirement
+      PLAYWRIGHT_MCP_URL: http://mcp-playwright:8931/mcp
+      TOOLS_MCP_URL: http://mcp-tools:8100/mcp
+      N8N_WEBHOOK_URL: http://n8n:5678/webhook/deliver-output
+      MAINTENANCE_TOKEN: ${MAINTENANCE_TOKEN:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./output:/app/output
+      - ./Requirement:/app/Requirement
+      - ./data:/app/data
+      # Optional, only for the MCP page "Restart" button (gives the API control of Docker, so it is off by default):
+      # - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - "127.0.0.1:${API_PORT:-8010}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  mcp-tools:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    command: ["python", "-m", "mcp_servers.tools_server"]
+    env_file:
+      - path: .env
+        required: false
+      - path: .env.us-qa
+        required: false
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-agent}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-agent}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      DATA_DIR: /app/data
+      OUTPUT_DIR: /app/output
+      REQUIREMENT_DIR: /app/Requirement
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./output:/app/output
+      - ./Requirement:/app/Requirement
+      - ./data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  mcp-playwright:
+    image: mcr.microsoft.com/playwright/mcp
+    command: ["--headless", "--no-sandbox", "--host", "0.0.0.0", "--port", "8931",
+              "--allowed-hosts", "mcp-playwright:8931,localhost:8931"]
+    init: true
+
+  n8n:
+    image: n8nio/n8n:3.4.5
+    environment:
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      TEAMS_WEBHOOK_URL: ${TEAMS_WEBHOOK_URL:-}
+      MAINTENANCE_TOKEN: ${MAINTENANCE_TOKEN:-}
+      GENERIC_TIMEZONE: ${TZ:-UTC}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n:/workflows:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["n8n import:workflow --separate --input=/workflows; n8n publish:workflow --id=deliveroutput01; n8n publish:workflow --id=cachecleanup01; n8n start"]
+    ports:
+      - "127.0.0.1:5678:5678"
+
+  ui:
+    build:
+      context: .
+      dockerfile: docker/ui.Dockerfile
+    ports:
+      - "127.0.0.1:${UI_PORT:-8080}:80"
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
+  n8n_data:

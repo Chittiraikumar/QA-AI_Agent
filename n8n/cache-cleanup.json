@@ -1,0 +1,24 @@
+{
+  "id": "cachecleanup01",
+  "name": "Clean cache older than 10 days",
+  "nodes": [
+    {
+      "parameters": { "rule": { "interval": [ { "field": "cronExpression", "expression": "0 2 * * *" } ] } },
+      "id": "a1b2c3d4-0011-4000-8000-000000000011", "name": "Every night 02:00",
+      "type": "n8n-nodes-base.scheduleTrigger", "typeVersion": 1.2, "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST", "url": "http://api:8000/maintenance/cleanup-cache",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [ { "name": "X-Maintenance-Token", "value": "={{ $env.MAINTENANCE_TOKEN }}" } ] },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0012-4000-8000-000000000012", "name": "Call API cleanup",
+      "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [480, 300]
+    }
+  ],
+  "connections": { "Every night 02:00": { "main": [ [ { "node": "Call API cleanup", "type": "main", "index": 0 } ] ] } },
+  "active": true,
+  "settings": { "executionOrder": "v1" }
+}

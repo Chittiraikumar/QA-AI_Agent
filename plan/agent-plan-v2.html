@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Multi-Agent Test Design Plan v2</title>
+<style>
+body{font-family:Segoe UI,Arial,sans-serif;margin:24px;color:#1b1f24;max-width:1500px}
+h2{border-bottom:2px solid #d0d7de;padding-bottom:4px;margin-top:38px}
+table{border-collapse:collapse;width:100%;margin:10px 0}th,td{border:1px solid #d0d7de;padding:6px 8px;vertical-align:top;font-size:13px}
+th{background:#f3f4f6;text-align:left}
+code,pre{background:#f3f4f6;border-radius:3px;font-size:12.5px}code{padding:1px 4px}pre{padding:10px;border:1px solid #d0d7de;overflow:auto}
+.sw{border:1px solid #666;margin:8px 0;font-size:12px}
+.row{display:grid;grid-template-columns:190px repeat(8,1fr);border-bottom:1px solid #bbb;min-height:54px}
+.row>div{padding:5px;border-left:1px solid #ddd}
+.row>.n{background:#eef2f7;font-weight:600;border-left:0}
+.hd>div{background:#24292f;color:#fff;font-weight:600;text-align:center;min-height:0}
+.b{border-radius:5px;padding:4px;margin-bottom:3px;color:#111;border:1px solid rgba(0,0,0,.15)}
+.ui{background:#e6e6e6}.orc{background:#c9d4ff}.pl{background:#cfe8ff}.ja{background:#d8f5d0}.td{background:#fff3b0}.va{background:#ffd9c2}.rv{background:#f5cdf0}.cf{background:#d9d9ff}
+.sub{background:#fff;border-style:dashed}.mcp{background:#ffe9a8}.db{background:#c8f0e6}.hum{background:#ffb3b3;font-weight:600}
+.lg span{display:inline-block;padding:2px 8px;margin:2px 4px 2px 0;border-radius:4px;font-size:12px;border:1px solid #aaa}
+.box{background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:10px;margin:10px 0}
+.open{background:#fff3cd;border:1px solid #e0c060;padding:2px 6px;border-radius:4px;font-size:12px}
+</style></head><body>
+<h1>Multi-Agent Test Design System, Plan v2</h1>
+<div class="box"><b>Status:</b> Items marked <span class="open">OPEN</span> are not decided. They are listed in section 11 and I will not build against them until you answer.</div>
+
+<h2>1. Decisions received</h2>
+<table>
+<tr><th>Topic</th><th>Your decision</th></tr>
+<tr><td>LLM</td><td>Claude API key now. Ollama (open-source) later. So the LLM layer needs a provider interface.</td></tr>
+<tr><td>Jira input</td><td>Only a ticket ID is given. Ticket details are fetched live. No exported files.</td></tr>
+<tr><td>Confluence</td><td>Atlassian Confluence, fetched live, restricted to allowed folders/pages controlled by the application.</td></tr>
+<tr><td>Atlassian access</td><td>Read-only. No write, upload or modify operation anywhere.</td></tr>
+<tr><td>Output</td><td>Template-based scenarios and test cases, produced locally. Test tool not decided.</td></tr>
+<tr><td>Runtime</td><td>Individual laptops now. CI/CD or AWS later.</td></tr>
+<tr><td>Stack</td><td>Python, FastAPI, PostgreSQL, pytest, n8n, Playwright MCP, custom MCP servers. Everything in Docker containers.</td></tr>
+<tr><td>Code structure</td><td>Services, Tools and MCP-call logic in separate files, one shared framework for all.</td></tr>
+</table>
+
+<h2>2. Layered architecture</h2>
+<pre>
+ ENTRY            CLI / Swagger (FastAPI /docs)  |  n8n webhook or form  |  UI (later)
+                                      |
+ API              FastAPI: /cycles  /cycles/{id}/questions  /cycles/{id}/answers  /artifacts  /memory/search
+                                      |
+ ORCHESTRATION    Main Orchestrator (state machine, gates, budgets, depth limits, sub-agent spawner)
+                                      |
+ AGENTS           Planner | Jira Analyst | Test Designer | Test Validator | Reviewer | Confluence Reader
+                  + sub-agents (section 4)
+                                      |
+ TOOL LAYER       Services (business logic)  ->  Tools (agent-callable functions)  ->  MCP clients
+                  one file each, one registry, one policy check, one logger on every call
+                                      |
+ MCP SERVERS      Atlassian (Jira+Confluence, read-only)  |  Playwright MCP  |  Custom MCPs (template, memory, policy)
+                                      |
+ MEMORY           PostgreSQL (+pgvector)  |  artifact files (templates, outputs)  |  Redis (optional)
+                                      |
+ LLM PROVIDER     Claude API  |  Ollama (later)   (same interface, per-agent model setting)
+</pre>
+
+<h2>3. Swim-lane (one cycle, all actors)</h2>
+<div class="lg"><span class="ui">UI/API/n8n</span><span class="orc">Orchestrator</span><span class="pl">Planner</span><span class="ja">Jira Analyst</span><span class="cf">Confluence Reader</span><span class="td">Designer</span><span class="va">Validator</span><span class="rv">Reviewer</span><span class="sub">Sub-agent (dashed)</span><span class="mcp">MCP / tool</span><span class="db">Memory / DB</span><span class="hum">Human</span></div>
+<div class="sw">
+<div class="row hd"><div>Lane</div><div>1 Intake</div><div>2 Understand</div><div>3 Fetch</div><div>4 Design</div><div>5 Validate</div><div>6 Review</div><div>7 Human gates</div><div>8 Publish</div></div>
+
+<div class="row"><div class="n">Human</div><div><div class="b hum">Enter ticket ID</div></div><div></div><div></div><div></div><div></div><div></div><div><div class="b hum">Answer batched questions (A to E), approve</div></div><div><div class="b hum">Read cases / report</div></div></div>
+
+<div class="row"><div class="n">Entry: CLI / Swagger / n8n / UI</div><div><div class="b ui">POST /cycles {ticket_id}</div></div><div></div><div></div><div></div><div></div><div></div><div><div class="b ui">GET questions, POST answers</div></div><div><div class="b ui">GET artifacts</div></div></div>
+
+<div class="row"><div class="n">FastAPI</div><div><div class="b ui">Validate ticket ID format, auth, create cycle row, enqueue</div></div><div></div><div></div><div></div><div></div><div></div><div><div class="b ui">Store answers, resume cycle</div></div><div><div class="b ui">Serve files + status</div></div></div>
+
+<div class="row"><div class="n">Main Orchestrator</div><div><div class="b orc">Load cycle state + prior decisions</div></div><div><div class="b orc">Route to Planner</div></div><div><div class="b orc">Route to Jira + Confluence (parallel)</div></div><div><div class="b orc">Route to Designer</div></div><div><div class="b orc">Route to Validator, loop max 3</div></div><div><div class="b orc">Route to Reviewer, loop to Planner on new gaps</div></div><div><div class="b orc">Pause on NEEDS_HUMAN, merge questions</div></div><div><div class="b orc">Save final state</div></div></div>
+
+<div class="row"><div class="n">1 Planner</div><div></div><div><div class="b pl">Requirement model, clarity per item, open questions</div></div><div></div><div></div><div></div><div><div class="b pl">Apply delta from Reviewer</div></div><div></div><div></div></div>
+<div class="row"><div class="n">&nbsp;&nbsp;Planner sub-agents</div><div></div><div><div class="b sub">Use-Case Extractor (main/alt/exception)</div><div class="b sub">Ambiguity Detector</div></div><div></div><div></div><div></div><div></div><div></div><div></div></div>
+
+<div class="row"><div class="n">2 Jira Analyst</div><div></div><div></div><div><div class="b ja">Ticket digest + gaps vs requirement</div></div><div></div><div></div><div></div><div></div><div></div></div>
+<div class="row"><div class="n">&nbsp;&nbsp;Jira sub-agents</div><div></div><div></div><div><div class="b sub">Linked-Ticket Crawler (epic, subtask, links; depth limit)</div><div class="b sub">Attachment/Comment Reader</div></div><div></div><div></div><div></div><div></div><div></div></div>
+
+<div class="row"><div class="n">6 Confluence Reader</div><div></div><div></div><div><div class="b cf">Fetch allowed pages, version check</div></div><div></div><div></div><div><div class="b cf">Serve pages to Reviewer</div></div><div></div><div></div></div>
+<div class="row"><div class="n">&nbsp;&nbsp;Confluence sub-agents</div><div></div><div></div><div><div class="b sub">Allow-list Guard (code, no LLM)</div><div class="b sub">Page Differ / Summariser</div></div><div></div><div></div><div></div><div></div><div></div></div>
+
+<div class="row"><div class="n">3 Test Designer</div><div></div><div></div><div></div><div><div class="b td">Scenarios, then cases from template; CONFIRMED / ASSUMED</div></div><div></div><div></div><div></div><div></div></div>
+<div class="row"><div class="n">&nbsp;&nbsp;Designer sub-agents</div><div></div><div></div><div></div><div><div class="b sub">Scenario Writer</div><div class="b sub">Boundary/Negative Helper</div><div class="b sub">Test-Data Helper</div></div><div></div><div></div><div></div><div></div></div>
+
+<div class="row"><div class="n">4 Test Validator</div><div></div><div></div><div></div><div></div><div><div class="b va">Steps, data, expected valid; at least one verification path</div></div><div></div><div></div><div></div></div>
+<div class="row"><div class="n">&nbsp;&nbsp;Validator sub-agents</div><div></div><div></div><div></div><div></div><div><div class="b sub">Schema Checker (code, no LLM)</div><div class="b sub">Verifiability Checker</div><div class="b sub">Playwright Probe <span class="open">OPEN</span></div></div><div></div><div></div><div></div></div>
+
+<div class="row"><div class="n">5 Reviewer</div><div></div><div></div><div></div><div></div><div></div><div><div class="b rv">Opposite view, impact map, extra negative cases</div></div><div></div><div></div></div>
+<div class="row"><div class="n">&nbsp;&nbsp;Reviewer sub-agents</div><div></div><div></div><div></div><div></div><div></div><div><div class="b sub">Impact Analyzer</div><div class="b sub">Abuse/Security Helper</div><div class="b sub">Regression Mapper</div></div><div></div><div></div></div>
+
+<div class="row"><div class="n">MCP / tools used</div><div></div><div><div class="b mcp">Memory MCP (read prior decisions)</div></div><div><div class="b mcp">Atlassian MCP: Jira get-issue, Confluence get-page (read-only)</div></div><div><div class="b mcp">Template MCP/service, Memory MCP</div></div><div><div class="b mcp">Playwright MCP (read-only browse), schema validator</div></div><div><div class="b mcp">Atlassian MCP, Memory MCP search</div></div><div></div><div><div class="b mcp">Template renderer (md/csv/xlsx/json)</div></div></div>
+
+<div class="row"><div class="n">Memory / PostgreSQL</div><div><div class="b db">cycles, run_state</div></div><div><div class="b db">requirement_models (versioned), decisions</div></div><div><div class="b db">ticket_cache, confluence_pages (version, hash), embeddings</div></div><div><div class="b db">scenarios, testcases (versioned)</div></div><div><div class="b db">validation_reports</div></div><div><div class="b db">reviews, impact_map</div></div><div><div class="b db">questions, answers</div></div><div><div class="b db">final bundle, audit_log</div></div></div>
+
+<div class="row"><div class="n">LLM provider</div><div></div><div><div class="b mcp">Claude (per-agent model)</div></div><div><div class="b mcp">Claude</div></div><div><div class="b mcp">Claude</div></div><div><div class="b mcp">Claude</div></div><div><div class="b mcp">Claude</div></div><div></div><div></div></div>
+</div>
+<p><b>Loops:</b> Validator fail → Designer (max 3). Reviewer new gaps → Planner (delta only). Confluence page version change → affected items marked STALE and re-run from Planner. Any agent or sub-agent may return <code>NEEDS_HUMAN</code>; the Orchestrator batches questions into one gate.</p>
+
+<h2>4. Agent, sub-agent, tool and MCP matrix</h2>
+<table>
+<tr><th>Agent</th><th>Sub-agents</th><th>May call other agents</th><th>MCP / tools (allow-list)</th><th>Memory reads</th><th>Memory writes</th></tr>
+<tr><td>Main Orchestrator</td><td>None (spawner)</td><td>All</td><td>Memory service, policy service</td><td>cycle state, decisions</td><td>cycle state, audit</td></tr>
+<tr><td>Planner</td><td>Use-Case Extractor, Ambiguity Detector</td><td>Confluence Reader</td><td>Memory search</td><td>previous requirement models, decisions, glossary</td><td>requirement_model, questions</td></tr>
+<tr><td>Jira Analyst</td><td>Linked-Ticket Crawler, Attachment/Comment Reader</td><td>Confluence Reader (for linked pages)</td><td>Atlassian MCP Jira read tools</td><td>ticket_cache</td><td>ticket_cache, ticket_digest</td></tr>
+<tr><td>Confluence Reader</td><td>Allow-list Guard, Page Differ</td><td>None</td><td>Atlassian MCP Confluence read tools only</td><td>confluence_pages</td><td>confluence_pages, embeddings</td></tr>
+<tr><td>Test Designer</td><td>Scenario Writer, Boundary/Negative Helper, Test-Data Helper</td><td>Planner (clarify), Confluence Reader</td><td>Template service</td><td>requirement_model, digest, similar past cases</td><td>scenarios, testcases</td></tr>
+<tr><td>Test Validator</td><td>Schema Checker, Verifiability Checker, Playwright Probe</td><td>Designer (fix request)</td><td>Schema validator, Playwright MCP (read-only)</td><td>testcases, requirement_model</td><td>validation_reports</td></tr>
+<tr><td>Reviewer</td><td>Impact Analyzer, Abuse/Security Helper, Regression Mapper</td><td>Planner, Confluence Reader</td><td>Memory search, Atlassian MCP read</td><td>everything for the cycle, past impact maps</td><td>reviews, impact_map, new cases (tagged by Reviewer)</td></tr>
+</table>
+
+<h2>5. Read-only enforcement (four independent layers)</h2>
+<ol>
+<li><b>Credentials:</b> Atlassian token or OAuth scopes limited to read (Jira read, Confluence read). A write attempt is rejected by Atlassian itself.</li>
+<li><b>MCP tool allow-list:</b> only get/search tools are registered. Create/update/delete tools are never exposed to any agent.</li>
+<li><b>Custom Atlassian wrapper MCP (optional, <span class="open">OPEN</span>):</b> HTTP client that only issues GET and rejects any other method in code.</li>
+<li><b>Application policy:</b> one policy check runs before every tool call: agent allowed? tool allowed? space/page in allow-list? Denials are logged to <code>audit_log</code>.</li>
+</ol>
+<p>Folder control for Confluence: <code>config/confluence_allowlist.yaml</code> holds space keys, root page IDs and "include descendants" flag. The Allow-list Guard checks every page ID and its ancestors before the page is returned to any agent. Playwright MCP gets a domain allow-list and no file-upload or form-submit tools.</p>
+
+<h2>6. Memory storage and data retrieval logic</h2>
+<table>
+<tr><th>Memory type</th><th>Content</th><th>Storage</th><th>Retrieval</th></tr>
+<tr><td>Working (per cycle)</td><td>Graph state, partial outputs, pending questions</td><td>Postgres checkpoint tables</td><td>By <code>cycle_id</code> (exact)</td></tr>
+<tr><td>Decision memory</td><td>Human answers, accepted assumptions</td><td><code>decisions</code> table (ticket_id, topic, answer, who, when)</td><td>Exact by ticket_id + topic; fall back to semantic match to avoid re-asking</td></tr>
+<tr><td>Knowledge cache</td><td>Jira ticket JSON, Confluence page text, version, hash</td><td><code>ticket_cache</code>, <code>confluence_pages</code></td><td>By ID; refresh if version/hash changed; TTL setting</td></tr>
+<tr><td>Semantic memory</td><td>Chunks + embeddings of pages, tickets, past cases</td><td>pgvector</td><td>Top-k similarity, filtered by space/ticket/project; re-ranked</td></tr>
+<tr><td>Artifact versions</td><td>Requirement models, scenarios, cases, reviews</td><td>Postgres rows + files on a volume</td><td>By ticket_id + version; latest by default; diff between versions</td></tr>
+<tr><td>Audit</td><td>Every tool/LLM call, input hash, cost, denial</td><td><code>audit_log</code></td><td>By cycle_id, agent, time</td></tr>
+</table>
+<p>Retrieval rule: agents never query the database directly. They call a <b>Memory service</b> (exposed to agents as a custom Memory MCP and to the UI as FastAPI <code>/memory/search</code>), so access checks and logging happen in one place. Embedding model <span class="open">OPEN</span>: Claude has no embedding API, so this needs a separate choice (local model in the container, or another provider).</p>
+
+<h2>7. Code structure (services, tools, MCP calls in separate files)</h2>
+<pre>
+app/
+  api/            main.py  routes_cycles.py  routes_questions.py  routes_artifacts.py  routes_memory.py
+  orchestrator/   graph.py  state.py  gates.py  spawner.py  budgets.py
+  agents/         base.py  planner.py  jira_analyst.py  confluence_reader.py  test_designer.py  validator.py  reviewer.py
+  subagents/      use_case_extractor.py  ambiguity_detector.py  linked_ticket_crawler.py  allowlist_guard.py  ...
+  services/       jira_service.py  confluence_service.py  memory_service.py  template_service.py  policy_service.py  question_service.py
+  tools/          registry.py  jira_tools.py  confluence_tools.py  memory_tools.py  template_tools.py  playwright_tools.py
+  mcp_clients/    base_client.py  atlassian_client.py  playwright_client.py  memory_client.py
+  mcp_servers/    memory_server/  template_server/  atlassian_readonly_server/ (optional)
+  llm/            provider.py  claude_provider.py  ollama_provider.py
+  db/             models.py  migrations/  repositories/
+  schemas/        requirement.py  ticket.py  scenario.py  testcase.py  report.py  question.py
+  config/         settings.py  agents.yaml  confluence_allowlist.yaml  templates/
+tests/            unit/  contract/  agent_eval/  e2e/
+docker/           api.Dockerfile  worker.Dockerfile  mcp.Dockerfile
+docker-compose.yml  (profiles: core, n8n, playwright, ollama)
+</pre>
+<p>Call chain rule: Agent → Tool (registry) → Service → MCP client → MCP server. Only the MCP client file knows the MCP protocol. Only the service file holds business logic. The registry applies policy and logging to every call.</p>
+
+<h2>8. Docker services</h2>
+<table>
+<tr><th>Container</th><th>Purpose</th><th>Profile</th></tr>
+<tr><td>api</td><td>FastAPI + orchestrator + agents</td><td>core</td></tr>
+<tr><td>worker</td><td>Runs long cycles (so API stays responsive)</td><td>core</td></tr>
+<tr><td>postgres</td><td>PostgreSQL + pgvector</td><td>core</td></tr>
+<tr><td>mcp-atlassian</td><td>Read-only Jira/Confluence MCP</td><td>core</td></tr>
+<tr><td>mcp-memory, mcp-template</td><td>Custom MCP servers</td><td>core</td></tr>
+<tr><td>mcp-playwright</td><td>Playwright MCP with browsers</td><td>playwright</td></tr>
+<tr><td>n8n</td><td>Triggers, notifications, scheduled Confluence sync</td><td>n8n</td></tr>
+<tr><td>ollama</td><td>Local open-source LLM (later)</td><td>ollama</td></tr>
+</table>
+<p>Secrets go in <code>.env</code> (git-ignored) now; a secret manager (AWS Secrets Manager) later.</p>
+
+<h2>9. Ticket ID input: options</h2>
+<table>
+<tr><th>Option</th><th>Effort</th><th>Pros</th><th>Cons</th></tr>
+<tr><td>A. FastAPI Swagger (<code>/docs</code>) + CLI</td><td>None extra</td><td>Works on day one, same API the UI will call later</td><td>Not friendly for non-technical users; answering questions is clumsy</td></tr>
+<tr><td>B. n8n form/webhook</td><td>Low</td><td>Form in minutes, can notify via mail/Teams</td><td>Another service; the question/answer loop is awkward in n8n</td></tr>
+<tr><td>C. Small UI now (Streamlit/Gradio or React)</td><td>Medium</td><td>Ticket input, live status, question gates, artifact view in one place</td><td>Extra scope before the core agents work</td></tr>
+</table>
+<p>I will not choose this for you. See question 9.</p>
+
+<h2>10. Delivery phases (revised)</h2>
+<table>
+<tr><th>Phase</th><th>Scope</th><th>Done when</th></tr>
+<tr><td>0</td><td>Docker compose (api, postgres), settings, LLM provider (Claude), schemas, test case template</td><td>Container starts, one validated LLM call, DB migrated</td></tr>
+<tr><td>1</td><td>Atlassian read-only MCP + Jira/Confluence services + allow-list + policy + audit log</td><td>Ticket ID returns digest; write attempt and non-allowed page are both denied (tested)</td></tr>
+<tr><td>2</td><td>Planner + question gate via API</td><td>Requirement model with open questions saved and resumed after answers</td></tr>
+<tr><td>3</td><td>Designer + Validator + template output</td><td>Cases pass schema and verification-path checks</td></tr>
+<tr><td>4</td><td>Reviewer + impact map + sub-agent spawner limits</td><td>Reviewer adds negative cases and impact list</td></tr>
+<tr><td>5</td><td>Memory MCP + pgvector retrieval + Confluence version sync</td><td>Page edit marks cases STALE</td></tr>
+<tr><td>6</td><td>Playwright MCP, n8n, UI (per your answers)</td><td>As agreed</td></tr>
+<tr><td>7</td><td>CI pipeline, AWS deployment, Ollama option</td><td>As agreed</td></tr>
+</table>
+
+<h2>11. Questions that block design (no assumptions made)</h2>
+<ol>
+<li><b>Atlassian type and auth:</b> Atlassian Cloud or Data Center/Server? Can you create a read-only API token or service account? The official Atlassian remote MCP uses browser OAuth, which is hard inside a container. A community server (for example <code>mcp-atlassian</code>) accepts an API token. Which do you want, or should I compare them?</li>
+<li><b>Confluence allow-list:</b> which space keys and root pages are allowed? Include child pages? Are restricted pages possible, and who owns the list?</li>
+<li><b>Jira scope:</b> besides the ticket, should agents follow epic, subtasks, linked issues, comments, attachments, and how deep? Is there more than one Jira project?</li>
+<li><b>Test case template:</b> do you have an existing template (columns, ID scheme, priority/type fields, language)? Output format: Markdown, Excel, CSV, JSON, several?</li>
+<li><b>Playwright MCP:</b> which agent(s) use it and for what? Options: Validator checks that the existing UI path exists; Reviewer explores current behaviour for impact; later, generating automation scripts. What is the target application URL, test environment, and login method? Is it allowed to submit forms there?</li>
+<li><b>Embeddings:</b> semantic search needs an embedding model. Local model in the container, or an external provider? Is any data not allowed to leave your network?</li>
+<li><b>Claude access:</b> Anthropic API directly or through AWS Bedrock? Which model per agent (cost vs quality)? Any monthly budget cap per cycle?</li>
+<li><b>Human gates:</b> who answers questions, one person or several roles (BA, Dev, QA)? Should an unanswered question block the cycle or let it finish with ASSUMED cases?</li>
+<li><b>Ticket input:</b> option A, B or C from section 9 for now?</li>
+<li><b>"Each cycle":</b> what starts a new cycle? A new ticket ID, an edited ticket, a Confluence change, a schedule, or manual re-run? Should one ticket keep versions of its cases?</li>
+<li><b>Multi-user:</b> on laptops, is each person's database separate? Later on AWS, do you need login and per-user history?</li>
+<li><b>Data sensitivity:</b> may ticket text (possibly with customer data) be sent to Claude? Need masking of names, emails, IDs?</li>
+<li><b>n8n role:</b> only trigger/notify, or should it also orchestrate steps? (If it orchestrates, the LangGraph orchestrator duplicates it.)</li>
+<li><b>Agent framework:</b> LangGraph is my suggested orchestrator, but you said "Python frameworks". Do you have a preference (LangGraph, CrewAI, OpenAI Agents SDK, Claude Agent SDK, plain Python)?</li>
+<li><b>Docker environment:</b> Windows laptops with Docker Desktop? Is its licence/WSL2 allowed by your company? Any proxy or certificate setup needed to reach Atlassian?</li>
+<li><b>Testing of the agents themselves:</b> can you provide 5 to 10 past tickets with good, human-written test cases to use as an evaluation set?</li>
+</ol>
+<h3>Items you may have missed (included for your decision)</h3>
+<ul>
+<li>Atlassian API rate limits and caching policy (affects cost and speed).</li>
+<li>Prompt and template versioning, so a changed prompt can be traced to changed output.</li>
+<li>Traceability matrix: requirement → use case → scenario → case → source (ticket/page version).</li>
+<li>Idempotency and concurrency: two people running the same ticket at once.</li>
+<li>Failure handling: Atlassian down, LLM timeout, partial cycle resume.</li>
+<li>Observability: Langfuse/LangSmith or only the <code>audit_log</code>.</li>
+<li>Retention and deletion of cached ticket/page content.</li>
+<li>Reviewer independence: it should use a different prompt, and optionally a different model, from the Designer.</li>
+<li>Definition of "valid test case" in the Validator, written down as rules before coding.</li>
+</ul>
+</body></html>

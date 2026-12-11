@@ -1,0 +1,39 @@
+{
+  "id": "deliveroutput01",
+  "name": "Deliver output to Teams",
+  "nodes": [
+    {
+      "parameters": { "httpMethod": "POST", "path": "deliver-output", "responseMode": "onReceived", "options": {} },
+      "id": "a1b2c3d4-0001-4000-8000-000000000001", "name": "Files saved (from API)",
+      "type": "n8n-nodes-base.webhook", "typeVersion": 2, "position": [240, 300], "webhookId": "deliver-output"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [ { "id": "c1", "leftValue": "={{ $env.TEAMS_WEBHOOK_URL }}", "rightValue": "",
+                            "operator": { "type": "string", "operation": "notEmpty", "singleValue": true } } ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0002-4000-8000-000000000002", "name": "Teams webhook configured?",
+      "type": "n8n-nodes-base.if", "typeVersion": 2, "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST", "url": "={{ $env.TEAMS_WEBHOOK_URL }}", "sendBody": true, "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: 'Test design for ' + $('Files saved (from API)').item.json.body.ticket + ' (revision ' + $('Files saved (from API)').item.json.body.revision + ') is ready in ' + $('Files saved (from API)').item.json.body.path + '. Files: ' + $('Files saved (from API)').item.json.body.files.join(', ') }) }}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0003-4000-8000-000000000003", "name": "Send Teams message",
+      "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [700, 260]
+    }
+  ],
+  "connections": {
+    "Files saved (from API)": { "main": [ [ { "node": "Teams webhook configured?", "type": "main", "index": 0 } ] ] },
+    "Teams webhook configured?": { "main": [ [ { "node": "Send Teams message", "type": "main", "index": 0 } ], [] ] }
+  },
+  "active": true,
+  "settings": { "executionOrder": "v1" }
+}

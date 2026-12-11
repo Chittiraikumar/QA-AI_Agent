@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Multi-Agent Test Design Plan</title>
+<style>
+body{font-family:Segoe UI,Arial,sans-serif;margin:24px;color:#1b1f24;max-width:1300px}
+h1{margin-bottom:4px}h2{border-bottom:2px solid #d0d7de;padding-bottom:4px;margin-top:36px}
+table{border-collapse:collapse;width:100%;margin:10px 0}th,td{border:1px solid #d0d7de;padding:6px 8px;vertical-align:top;font-size:14px}
+th{background:#f3f4f6;text-align:left}
+.lane{display:grid;grid-template-columns:150px repeat(7,1fr);border:1px solid #888;margin-top:-1px}
+.lane>div{padding:8px;border-left:1px solid #ddd;min-height:64px;font-size:12px}
+.lane>.n{background:#eef2f7;font-weight:600;border-left:0;display:flex;align-items:center}
+.hdr>div{background:#24292f;color:#fff;min-height:0;font-weight:600;text-align:center}
+.b{border-radius:6px;padding:6px;color:#111;text-align:center}
+.p{background:#cfe8ff}.j{background:#d8f5d0}.t{background:#fff3b0}.v{background:#ffd9c2}.r{background:#f5cdf0}.c{background:#d9d9ff}.h{background:#ffb3b3;font-weight:600}.m{background:#e0e0e0}
+.legend span{display:inline-block;padding:2px 8px;margin-right:6px;border-radius:4px;font-size:12px}
+.pro{color:#116329}.con{color:#a40e26}
+code{background:#f3f4f6;padding:1px 4px;border-radius:3px}
+.box{background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:10px;margin:10px 0}
+pre{background:#f6f8fa;padding:10px;border:1px solid #d0d7de;overflow:auto;font-size:13px}
+</style></head><body>
+<h1>Multi-Agent Test Design System (Python)</h1>
+<div>Requirement → Jira → Scenarios/Test cases → Validation → Adversarial Review, with human-in-the-loop and Confluence sync.</div>
+
+<h2>1. Agent roster</h2>
+<table>
+<tr><th>#</th><th>Agent</th><th>Job</th><th>Inputs</th><th>Outputs</th><th>Tool / folder access</th><th>Asks human when</th></tr>
+<tr><td>0</td><td><b>Main Orchestrator</b></td><td>Owns the cycle state machine, routes work, spawns sub-agents, enforces depth/budget limits, stores state.</td><td>Cycle request</td><td>Final bundle + run log</td><td>All agents, state store</td><td>Any agent returns <code>NEEDS_HUMAN</code>; budget exceeded</td></tr>
+<tr><td>1</td><td><b>Planner Agent</b></td><td>Understands the requirement each cycle. Splits into goals, actors, rules, assumptions, open questions, use cases.</td><td>Requirement text, previous cycle's delta</td><td><code>requirement_model.json</code> (with clarity score per item)</td><td>Read: requirements/, Confluence Reader sub-agent</td><td>Goal, actor, rule or acceptance criteria is missing or contradictory</td></tr>
+<tr><td>2</td><td><b>Jira Analyst Agent</b></td><td>Reads exported tickets in <code>output/</code>; calls Atlassian MCP for live detail (comments, links, status, attachments).</td><td>requirement_model, <code>output/*.json|csv</code></td><td><code>ticket_digest.json</code> (ticket ↔ requirement trace, gaps)</td><td>Read: output/ ; Atlassian MCP (Jira read-only)</td><td>Ticket missing, ticket conflicts with requirement, AC empty</td></tr>
+<tr><td>3</td><td><b>Test Designer Agent</b></td><td>Writes test scenarios, then test cases (steps, test data, expected). Marks each as <code>CONFIRMED</code> or <code>ASSUMED</code>.</td><td>ticket_digest, requirement_model</td><td><code>scenarios.md</code>, <code>testcases.json</code></td><td>Write: testdesign/ only</td><td>Expected result cannot be derived from any source</td></tr>
+<tr><td>4</td><td><b>Test Validator Agent</b></td><td>Checks each case has valid steps, test data, expected result; no duplicates; each is traceable; at least one verifiable path exists even if feature isn't built (API contract, UI mock, DB rule, log/event, manual oracle).</td><td>testcases.json</td><td><code>validation_report.json</code> (pass/fail per case + verification path)</td><td>Read: testdesign/</td><td>No verification path can be defined</td></tr>
+<tr><td>5</td><td><b>Reviewer Agent (adversarial)</b></td><td>Thinks opposite to implementation: abuse cases, boundary, race, permission, data migration, regression. Lists impacted areas.</td><td>All previous artifacts</td><td><code>review.md</code>, <code>impact_map.json</code>, new negative cases</td><td>Read: all artifacts; Confluence Reader</td><td>Impact area has no owner or unknown dependency</td></tr>
+<tr><td>6</td><td><b>Confluence Reader Agent</b> (sub-agent)</td><td>Fetches and summarises Confluence pages, detects change since last sync (version number).</td><td>Page IDs / space allow-list</td><td><code>confluence_cache/</code> + change diff</td><td>Atlassian MCP, Confluence read-only, <b>allow-listed spaces/pages only</b>, no filesystem except <code>confluence_cache/</code></td><td>Page not found / no permission</td></tr>
+</table>
+<p>Sub-agent rule: any agent may spawn a helper (e.g. Test Designer → "Boundary-value helper", Reviewer → "Security helper") through the orchestrator only. Limits: max depth 2, max 5 children per agent, per-cycle token budget, same or narrower permissions than the parent.</p>
+
+<h2>2. Swim-lane flow (one cycle)</h2>
+<div class="legend"><span class="p">Planner</span><span class="j">Jira</span><span class="t">Designer</span><span class="v">Validator</span><span class="r">Reviewer</span><span class="c">Confluence</span><span class="h">Human</span><span class="m">Orchestrator</span></div>
+<div class="lane hdr"><div class="n" style="background:#24292f">Lane</div><div>Step 1</div><div>Step 2</div><div>Step 3</div><div>Step 4</div><div>Step 5</div><div>Step 6</div><div>Step 7</div></div>
+<div class="lane"><div class="n">Orchestrator</div><div><div class="b m">Start cycle, load state, check Confluence version changes</div></div><div></div><div></div><div></div><div></div><div></div><div><div class="b m">Bundle, save state, publish report, next cycle</div></div></div>
+<div class="lane"><div class="n">1 Planner</div><div></div><div><div class="b p">Build requirement model + clarity score + open questions</div></div><div></div><div></div><div></div><div></div><div></div></div>
+<div class="lane"><div class="n">6 Confluence Reader</div><div></div><div><div class="b c">Fetch pages (allow-list) and diff</div></div><div><div class="b c">Serve extra pages on request</div></div><div></div><div><div class="b c">Serve pages to Reviewer</div></div><div></div><div></div></div>
+<div class="lane"><div class="n">2 Jira Analyst</div><div></div><div></div><div><div class="b j">Read output/ + Atlassian MCP detail, trace to requirement</div></div><div></div><div></div><div></div><div></div></div>
+<div class="lane"><div class="n">3 Test Designer</div><div></div><div></div><div></div><div><div class="b t">Scenarios → test cases (CONFIRMED / ASSUMED)</div></div><div></div><div></div><div></div></div>
+<div class="lane"><div class="n">4 Test Validator</div><div></div><div></div><div></div><div></div><div><div class="b v">Validate steps/data/expected, define verification path</div></div><div></div><div></div></div>
+<div class="lane"><div class="n">5 Reviewer</div><div></div><div></div><div></div><div></div><div></div><div><div class="b r">Adversarial review, impact map, extra negative cases</div></div><div></div></div>
+<div class="lane"><div class="n">Human</div><div></div><div><div class="b h">Answers Planner questions (gate A)</div></div><div><div class="b h">Gate B: ticket gaps</div></div><div><div class="b h">Gate C: unknown expected results</div></div><div><div class="b h">Gate D: no verification path</div></div><div><div class="b h">Gate E: impact owners</div></div><div><div class="b h">Approve</div></div></div>
+<p>Feedback loops: Validator fail → back to Designer (max 3 rounds). Reviewer new gaps → back to Planner (requirement model delta). Confluence change detected → restart from Planner for the affected items only.</p>
+
+<h2>3. Handling "feature not built yet"</h2>
+<ul>
+<li>Every item in the requirement model carries <code>clarity: clear | partial | unknown</code>. Only <code>clear</code> items produce <code>CONFIRMED</code> cases.</li>
+<li><code>partial</code> items produce <code>ASSUMED</code> cases with the assumption written beside the expected result, plus a question queued for a human.</li>
+<li><code>unknown</code> items produce no case. They produce a question and a placeholder scenario titled "BLOCKED: reason".</li>
+<li>Validator accepts a case only if one verification oracle exists: API contract/OpenAPI, UI design/mock, business rule in Confluence, DB/state check, log/event, or a named human approver.</li>
+<li>Questions are batched per gate (not one by one), with a proposed default answer so the human can approve fast. Answers are saved in <code>decisions.json</code> and never re-asked.</li>
+<li>Use cases are the "brain": each requirement maps to use cases (main, alternate, exception). Scenarios are generated per use-case flow, so coverage is measurable.</li>
+</ul>
+
+<h2>4. Confluence sync</h2>
+<ul>
+<li>Store page id + version number + hash per page in <code>confluence_cache/index.json</code>.</li>
+<li>Start of each cycle: Orchestrator asks Confluence Reader to compare versions. If changed, produce a diff and mark impacted requirement items, scenarios and cases as <code>STALE</code>.</li>
+<li>Optional: scheduled job or Confluence webhook triggers the cycle.</li>
+<li>Confluence Reader access limits: space allow-list, read-only token, own cache folder only, no write tools.</li>
+</ul>
+
+<h2>5. Tools and tech stack</h2>
+<table>
+<tr><th>Concern</th><th>Option (recommended first)</th><th>Why</th></tr>
+<tr><td>Orchestration</td><td><b>LangGraph</b> (alt: OpenAI Agents SDK, CrewAI, Microsoft Agent Framework)</td><td>Explicit state graph, loops, checkpoints, and human interrupt nodes fit the gates well.</td></tr>
+<tr><td>Human-in-the-loop</td><td>LangGraph <code>interrupt</code> + CLI prompt first; later Streamlit or Slack/Teams</td><td>Pauses and resumes with stored state.</td></tr>
+<tr><td>Atlassian access</td><td>Atlassian Remote MCP server (OAuth) via <code>langchain-mcp-adapters</code> or <code>mcp</code> Python SDK</td><td>Official, read-only scopes possible; per-agent tool filtering.</td></tr>
+<tr><td>Schemas</td><td>Pydantic v2 models for requirement, ticket, test case, validation report</td><td>Validator can check structure in code, not only by LLM.</td></tr>
+<tr><td>State / memory</td><td>SQLite (start), Postgres later; files in <code>runs/&lt;cycle&gt;/</code></td><td>Checkpoints, decision log, cycle history.</td></tr>
+<tr><td>Vector search (optional)</td><td>Chroma or pgvector for Confluence/Jira chunks</td><td>Only if pages are large.</td></tr>
+<tr><td>Guardrails</td><td>Per-agent tool allow-list, folder sandbox, depth/budget caps, secret redaction</td><td>Enforces the Confluence folder limitation.</td></tr>
+<tr><td>Observability</td><td>Langfuse or LangSmith, plus JSONL run logs</td><td>See each agent's prompt, tool calls, cost.</td></tr>
+<tr><td>Export</td><td>Markdown, CSV/XLSX, Jira Xray/Zephyr import format</td><td>Team can load the cases into their tool.</td></tr>
+<tr><td>Quality</td><td>pytest for agent glue, golden-set eval of 10-20 past tickets</td><td>Measure regressions when prompts change.</td></tr>
+</table>
+
+<h2>6. Project layout</h2>
+<pre>Agent/
+  agents/        planner.py jira_analyst.py test_designer.py validator.py reviewer.py confluence_reader.py
+  orchestrator/  graph.py state.py policies.py (depth, budget, permissions)
+  schemas/       requirement.py ticket.py testcase.py report.py
+  llm/           provider.py (swap Kiro / Bedrock / OpenAI / Azure)
+  mcp/           atlassian.py
+  input/         requirements/   output/ (Jira export)
+  runs/          &lt;cycle-id&gt;/ requirement_model.json ... review.md
+  confluence_cache/
+  decisions.json
+  tests/ evals/</pre>
+
+<h2>7. Phased delivery</h2>
+<table>
+<tr><th>Phase</th><th>Scope</th><th>Done when</th></tr>
+<tr><td>0</td><td>Repo, schemas, LLM provider wrapper, sample Jira export</td><td>One LLM call returns a validated Pydantic object</td></tr>
+<tr><td>1</td><td>Planner + Jira Analyst (export only) + CLI human gate</td><td>Requirement model + ticket digest for one real ticket</td></tr>
+<tr><td>2</td><td>Test Designer + Validator with fix loop</td><td>Cases pass schema and verification-path check</td></tr>
+<tr><td>3</td><td>Atlassian MCP (Jira + Confluence Reader), version-diff sync</td><td>Page edit marks cases STALE</td></tr>
+<tr><td>4</td><td>Reviewer + impact map + sub-agent spawning with limits</td><td>Reviewer adds cases the Designer missed on the eval set</td></tr>
+<tr><td>5</td><td>Shared use: service/CI, logging, evals, export to test tool</td><td>Team runs it without your machine</td></tr>
+</table>
+
+<h2>8. Using Kiro CLI API key as the LLM</h2>
+<div class="box">
+<b>Fact check.</b> Kiro supports an API key (<code>KIRO_API_KEY</code>) for <b>headless mode</b> of Kiro CLI (<code>kiro-cli chat --no-interactive "prompt"</code>). It is a credential to run the Kiro agent, not a documented, general OpenAI-style LLM endpoint. So from Python you would call the <code>kiro-cli</code> process (or its ACP interface), not an LLM REST API. Verify current plan eligibility and terms on kiro.dev before committing.
+</div>
+<table>
+<tr><th class="pro">Pros</th><th class="con">Cons</th></tr>
+<tr><td>
+<ul>
+<li>No separate LLM contract. Uses the team's existing Kiro subscription.</li>
+<li>Kiro brings its own tools (file read/write, shell, MCP, sub-agents, steering files), so less code to write.</li>
+<li>Headless mode is designed for scripts and CI.</li>
+<li>Kiro's MCP config can hold the Atlassian server, shared through the workspace <code>.kiro/settings/mcp.json</code>.</li>
+</ul></td>
+<td><ul>
+<li>It is a subprocess, not a model API. Slower per call (startup, agent loop), harder to get strict structured JSON, no token-level control or streaming into your framework.</li>
+<li>LangGraph/CrewAI cannot use it as a normal chat model without a custom wrapper.</li>
+<li>Usage counts against Kiro credits/limits. A multi-agent loop with many cycles can burn them fast.</li>
+<li>One key shared by the team: no per-user audit, one leak affects everyone, revoking breaks everyone. Sharing a personal key may breach terms.</li>
+<li>Non-interactive tool approval: needs <code>--trust-tools</code>/permissions rules, which is a security decision for shell/write tools.</li>
+<li>Model choice and version are controlled by Kiro, so outputs can shift between releases.</li>
+<li>Vendor lock-in and dependence on CLI behaviour that may change (V2/V3 harness differences).</li>
+</ul></td></tr>
+</table>
+<table>
+<tr><th>Option</th><th>Fit</th></tr>
+<tr><td>A. Python framework + normal LLM API (Bedrock, Azure OpenAI, OpenAI, Anthropic), key in a secret manager, per-team-member or service key</td><td><b>Recommended.</b> Structured output, cost tracking, clean per-agent models.</td></tr>
+<tr><td>B. Python orchestrator that calls <code>kiro-cli --no-interactive</code> per agent</td><td>Good for a quick prototype or if the company only licenses Kiro. Keep behind <code>llm/provider.py</code> so it can be swapped.</td></tr>
+<tr><td>C. Build the agents as Kiro custom agents and sub-agents (no Python)</td><td>Fastest, but you lose your Python framework and fine control of the loop.</td></tr>
+</table>
+<p>Recommendation: build the provider interface now, start with Option B for prototyping if Kiro is your only access, and move to Option A for team sharing.</p>
+
+<h2>9. Risks and mitigations</h2>
+<table>
+<tr><th>Risk</th><th>Mitigation</th></tr>
+<tr><td>LLM invents expected results</td><td>CONFIRMED/ASSUMED tag, source citation per expected result, Validator rejects uncited ones</td></tr>
+<tr><td>Endless question loops</td><td>Batch gates, defaults, <code>decisions.json</code>, max rounds</td></tr>
+<tr><td>Sub-agent explosion / cost</td><td>Depth 2, child cap, token budget per cycle</td></tr>
+<tr><td>Data leakage from Jira/Confluence</td><td>Read-only scopes, allow-lists, redaction, no secrets in logs</td></tr>
+<tr><td>Stale artifacts</td><td>Version hashes, STALE status, re-run affected items only</td></tr>
+</table>
+
+<h2>10. Questions for you</h2>
+<ol>
+<li>Which LLM access do you really have: Kiro only, or also Bedrock/Azure/OpenAI?</li>
+<li>Jira export format in <code>output/</code> (JSON, CSV, XML)? Is there a sample?</li>
+<li>Target test tool (Xray, Zephyr, TestRail, Excel)?</li>
+<li>Which Confluence spaces are allowed?</li>
+<li>Where will it run for the team: laptops, a shared server, CI?</li>
+</ol>
+</body></html>
