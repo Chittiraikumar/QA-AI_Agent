@@ -12,9 +12,13 @@ class OllamaProvider:
         self.s = settings
 
     def complete(self, prompt: str, *, model: str | None = None, timeout_s: int | None = None) -> LlmResult:
-        model = model or self.s.ollama_model_default or "llama3.2"
+        model = model or self.s.ollama_model_default
+        if not model:
+            raise LlmError("OLLAMA_NO_MODEL", "OLLAMA_MODEL_DEFAULT is not set in .env", retryable=False)
         timeout = timeout_s or self.s.ollama_timeout_s
         base_url = self.s.ollama_base_url.rstrip("/")
+        if not base_url:
+            raise LlmError("OLLAMA_NO_URL", "OLLAMA_BASE_URL is not set in .env", retryable=False)
         started = time.perf_counter()
         try:
             r = httpx.post(
@@ -50,6 +54,8 @@ class OllamaProvider:
 
     def status(self) -> dict:
         base_url = self.s.ollama_base_url.rstrip("/")
+        if not base_url:
+            return {"connected": False, "detail": "OLLAMA_BASE_URL is not set in .env"}
         try:
             r = httpx.get(f"{base_url}/api/tags", timeout=5)
         except httpx.HTTPError as e:

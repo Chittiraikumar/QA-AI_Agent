@@ -24,7 +24,10 @@ services:
         required: false
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-agent}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-agent}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL}
+      OLLAMA_MODEL_DEFAULT: ${OLLAMA_MODEL_DEFAULT}
+      OLLAMA_MODEL_LIGHT: ${OLLAMA_MODEL_LIGHT:-}
+      OLLAMA_TIMEOUT_S: ${OLLAMA_TIMEOUT_S:-180}
       DATA_DIR: /app/data
       OUTPUT_DIR: /app/output
       REQUIREMENT_DIR: /app/Requirement
@@ -58,7 +61,10 @@ services:
         required: false
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-agent}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-agent}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL}
+      OLLAMA_MODEL_DEFAULT: ${OLLAMA_MODEL_DEFAULT}
+      OLLAMA_MODEL_LIGHT: ${OLLAMA_MODEL_LIGHT:-}
+      OLLAMA_TIMEOUT_S: ${OLLAMA_TIMEOUT_S:-180}
       DATA_DIR: /app/data
       OUTPUT_DIR: /app/output
       REQUIREMENT_DIR: /app/Requirement

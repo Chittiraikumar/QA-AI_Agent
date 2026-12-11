@@ -13,9 +13,9 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", populate_by_name=True)
 
-    # --- Ollama (LLM) ---
-    ollama_base_url: str = "http://host.docker.internal:11434"
-    ollama_model_default: str = "llama3.2"
+    # --- Ollama (LLM) — set all values in .env ---
+    ollama_base_url: str = ""
+    ollama_model_default: str = ""
     ollama_model_light: str = ""
     ollama_timeout_s: int = 180
 
