@@ -3,7 +3,7 @@ import { NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { setErrorHandler } from "./api";
 import { Badge, ErrorBoundary, useToast } from "./components";
 import { useApi } from "./hooks";
-import { kiroHint, kiroLabel } from "./kiro";
+import { ollamaLabel, ollamaHint } from "./ollama";
 import Tickets from "./pages/Tickets";
 import CyclePage from "./pages/Cycle";
 import Clarifications from "./pages/Clarifications";
@@ -29,7 +29,7 @@ export default function App() {
   const toast = useToast();
   useEffect(() => { setErrorHandler((e) => toast("error", `${e.code}: ${e.message}`)); }, [toast]);
   const health = useApi<any>("/health", 15000);
-  const kiro = health.data?.kiro;
+  const ollama = health.data?.ollama;
   const open = useApi<any[]>("/questions?status=OPEN", 8000);
   return (
     <div className="layout">
@@ -42,9 +42,14 @@ export default function App() {
         ))}
         <div className="sub">Status</div>
         <div style={{ padding: "4px 14px", fontSize: 12 }}>
-          Kiro: {kiro ? <Badge text={kiroLabel(kiro)} /> : "â€¦"}<br />
-          DB: {health.data ? <Badge text={health.data.db ? "ok" : "down"} /> : "â€¦"}
-          {kiro && !kiro.logged_in && <div className="muted" style={{ marginTop: 4 }}>{kiroHint(kiro)}</div>}
+          Ollama: {ollama ? <Badge text={ollamaLabel(ollama)} /> : "…"}<br />
+          DB: {health.data ? <Badge text={health.data.db ? "ok" : "down"} /> : "…"}
+          {ollama?.connected && ollama.base_url && (
+            <div className="muted" style={{ marginTop: 4 }}>URL: {ollama.base_url}</div>)}
+          {ollama?.connected && ollama.models?.length > 0 && (
+            <div className="muted">Models: {ollama.models.join(", ")}</div>)}
+          {ollama && !ollama.connected && (
+            <div className="muted" style={{ marginTop: 4 }}>{ollamaHint(ollama)}</div>)}
         </div>
       </nav>
       <main>

@@ -68,7 +68,14 @@ export default function Settings() {
       <div className="card">
         <b>Health</b>
         <p>API <Badge text="ok" /> &nbsp; Database <Badge text={h?.db ? "ok" : "down"} /> &nbsp;
-          Ollama <Badge text={h?.ollama ? ollamaLabel(h.ollama) : "..."} /> <span className="muted">{h?.ollama ? ollamaHint(h.ollama) : ""}</span></p>
+          Ollama <Badge text={h?.ollama ? ollamaLabel(h.ollama) : "…"} /></p>
+        {h?.ollama?.connected && (
+          <p className="muted" style={{ marginTop: 2 }}>
+            URL: {h.ollama.base_url}<br />
+            Models: {h.ollama.models?.length ? h.ollama.models.join(", ") : "(none pulled)"}
+          </p>)}
+        {h?.ollama && !h.ollama.connected && (
+          <p className="muted" style={{ marginTop: 2, color: "#cf222e" }}>{ollamaHint(h.ollama)}</p>)}
         <p>Jira configured <Badge text={h?.jira_configured ? "yes" : "no"} /> &nbsp; Confluence configured <Badge text={h?.confluence_configured ? "yes" : "no"} /> &nbsp;
           Application URL configured <Badge text={h?.app_configured ? "yes" : "no"} /></p>
       </div>
@@ -85,7 +92,7 @@ export default function Settings() {
       </div>
       <div className="card">
         <b>Model per agent</b>
-        <p className="muted">Empty = default model. "light" = the light model from .env. Or type a model name, e.g. claude-haiku-4.5.</p>
+        <p className="muted">Empty = default model (OLLAMA_MODEL_DEFAULT). "light" = OLLAMA_MODEL_LIGHT from .env. Or type any model name, e.g. qwen2.5-coder.</p>
         {AGENTS.map((a) => (
           <p key={a} className="row"><span style={{ width: 90 }}>{a}</span>
             <input defaultValue={s.models[a]} onBlur={(e) => e.target.value !== s.models[a] && save.run("models", { ...s.models, [a]: e.target.value.trim() })} /></p>))}
